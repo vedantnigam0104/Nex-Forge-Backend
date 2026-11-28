@@ -17,7 +17,7 @@ import java.util.List;
 public class SecurityConfig {
 
     // Comma separated list of browser origins allowed to call the API
-    @Value("${app.cors.allowed-origins:http://localhost:5173,http://127.0.0.1:5173}")
+    @Value("${app.cors.allowed-origins:http://localhost:5173,http://127.0.0.1:5173,https://vedant-ai-assistant.onrender.com}")
     private String[] allowedOrigins;
 
     @Bean
@@ -29,7 +29,8 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/api/chat/**").permitAll()
                         .requestMatchers("/api/health").permitAll()
-                        .anyRequest().authenticated()
+                        .requestMatchers("/api/documents/**").permitAll()
+                        .anyRequest().permitAll()
                 );
 
         return http.build();
