@@ -29,7 +29,8 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/api/chat/**").permitAll()
                         .requestMatchers("/api/health").permitAll()
-                        .anyRequest().authenticated()
+                        .requestMatchers("/api/documents/**").permitAll()
+                        .anyRequest().permitAll()
                 );
 
         return http.build();

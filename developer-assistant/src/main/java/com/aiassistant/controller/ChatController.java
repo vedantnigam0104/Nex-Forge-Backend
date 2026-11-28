@@ -29,10 +29,10 @@ public class ChatController {
                 request.experienceLevel(),
                 request.responseStyle(),
                 request.memoryEnabled(),
-                request.history()
+                request.history(),
+                request.useRag()
         );
     }
-
 
     @DeleteMapping("/{chatId}")
     public String clearChat(@PathVariable String chatId) {

@@ -1,3 +1,4 @@
+
 package com.aiassistant.dto;
 
 import java.util.List;
@@ -16,12 +17,14 @@ public record ChatRequestDto(
 
         String responseStyle,
 
-        // null means "memory on" (default behaviour)
+        // null means memory is enabled by default
         Boolean memoryEnabled,
 
-        // Earlier messages of this conversation. Only used to seed the
-        // server-side memory when it is empty (e.g. after a restart).
-        List<HistoryMessageDto> history
+        // Used to restore conversation history
+        List<HistoryMessageDto> history,
+
+        // null or false means normal chat
+        Boolean useRag
 
 ) {
 }
