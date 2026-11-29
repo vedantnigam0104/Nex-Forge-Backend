@@ -30,7 +30,8 @@ public class ChatController {
                 request.responseStyle(),
                 request.memoryEnabled(),
                 request.history(),
-                request.useRag()
+                request.useRag(),
+                request.documentIds()
         );
     }
 

@@ -23,11 +23,22 @@ public interface DocumentChunkRepository
     interface ChunkTextView {
         Integer getChunkIndex();
 
+        Integer getPageNumber();
+
         String getContent();
     }
 
     @Query("select c.id as id, c.embedding as embedding from DocumentChunkEntity c")
     List<ChunkVectorView> findAllVectors();
+
+    // Same as findAllVectors, limited to the given documents
+    @Query("""
+            select c.id as id, c.embedding as embedding
+            from DocumentChunkEntity c
+            where c.document.id in :documentIds
+            """)
+    List<ChunkVectorView> findVectorsByDocumentIds(
+            @Param("documentIds") Collection<String> documentIds);
 
     @Query("""
             select c from DocumentChunkEntity c

@@ -11,10 +11,12 @@ import dev.langchain4j.data.segment.TextSegment;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -36,14 +38,24 @@ public class VectorStoreService {
 
     private final DocumentChunkRepository chunkRepository;
 
+    private final double similarityThreshold;
+
     public VectorStoreService(
             EmbeddingService embeddingService,
             DocumentRepository documentRepository,
-            DocumentChunkRepository chunkRepository) {
+            DocumentChunkRepository chunkRepository,
+            @Value("${rag.similarity-threshold:0.35}")
+            double similarityThreshold) {
+
+        if (similarityThreshold < -1.0 || similarityThreshold > 1.0) {
+            throw new IllegalArgumentException(
+                    "rag.similarity-threshold must be between -1.0 and 1.0");
+        }
 
         this.embeddingService = embeddingService;
         this.documentRepository = documentRepository;
         this.chunkRepository = chunkRepository;
+        this.similarityThreshold = similarityThreshold;
     }
 
     // Saves the document and all of its chunks in one transaction
@@ -78,6 +90,7 @@ public class VectorStoreService {
             entities.add(new DocumentChunkEntity(
                     document,
                     i,
+                    chunks.get(i).metadata().getInteger("pageNumber"),
                     chunks.get(i).text(),
                     embeddings.get(i)
             ));
@@ -86,8 +99,18 @@ public class VectorStoreService {
         chunkRepository.saveAll(entities);
     }
 
+    // Searches every stored document
     public List<DocumentSearchResultDto> search(
             String query, int topK) {
+
+        return search(query, topK, null);
+    }
+
+    // Searches only the given documents (all documents if null or empty)
+    public List<DocumentSearchResultDto> search(
+            String query,
+            int topK,
+            Collection<String> documentIds) {
 
         if (query == null || query.isBlank()) {
             throw new IllegalArgumentException(
@@ -99,39 +122,53 @@ public class VectorStoreService {
                     "topK must be between 1 and 20");
         }
 
-        // Call the embedding model before touching the database
+        boolean scoped = documentIds != null && !documentIds.isEmpty();
+
+        // Generate query embedding
         float[] queryVector =
                 embeddingService.generateEmbedding(query);
 
-        // Step 1: score every stored vector (no chunk text is loaded)
-        List<ChunkVectorView> vectors = chunkRepository.findAllVectors();
+        // Fetch stored vectors without loading chunk text
+        List<ChunkVectorView> vectors = scoped
+                ? chunkRepository.findVectorsByDocumentIds(documentIds)
+                : chunkRepository.findAllVectors();
 
         List<ScoredChunk> scored = new ArrayList<>();
         int skipped = 0;
+        double bestScore = -1.0;
 
         for (ChunkVectorView view : vectors) {
 
             float[] embedding = view.getEmbedding();
 
-            // Vectors from a different embedding model cannot be compared
-            if (embedding == null
-                    || embedding.length != queryVector.length) {
+            // Skip incompatible embedding dimensions
+            if (embedding == null ||
+                    embedding.length != queryVector.length) {
                 skipped++;
                 continue;
             }
 
-            scored.add(new ScoredChunk(
-                    view.getId(),
-                    cosineSimilarity(queryVector, embedding)
-            ));
+            double score = cosineSimilarity(
+                    queryVector,
+                    embedding
+            );
+
+            bestScore = Math.max(bestScore, score);
+
+            // Apply minimum similarity threshold
+            if (score >= similarityThreshold) {
+                scored.add(new ScoredChunk(view.getId(), score));
+            }
         }
 
         if (skipped > 0) {
-            log.warn("Skipped {} chunks whose embedding size differs from "
-                    + "the current embedding model. Re-upload those "
-                    + "documents.", skipped);
+            log.warn(
+                    "Skipped {} chunks with incompatible embedding dimensions",
+                    skipped
+            );
         }
 
+        // Sort by highest similarity and retrieve top K
         List<ScoredChunk> top = scored.stream()
                 .sorted(Comparator.comparingDouble(
                         ScoredChunk::score
@@ -139,25 +176,43 @@ public class VectorStoreService {
                 .limit(topK)
                 .toList();
 
+        // Always logged, so you can see why nothing was retrieved
+        log.info(
+                "RAG search: scope={}, vectors={}, bestScore={}, "
+                        + "threshold={}, eligible={}, returned={}",
+                scoped ? documentIds.size() + " document(s)" : "all documents",
+                vectors.size(),
+                String.format("%.3f", bestScore),
+                similarityThreshold,
+                scored.size(),
+                top.size()
+        );
+
         if (top.isEmpty()) {
             return List.of();
         }
 
-        // Step 2: load text and file name for the best chunks only
-        List<Long> ids = top.stream().map(ScoredChunk::id).toList();
+        // Fetch actual chunk content only for matching IDs
+        List<Long> ids = top.stream()
+                .map(ScoredChunk::id)
+                .toList();
 
-        Map<Long, DocumentChunkEntity> chunksById = new HashMap<>();
+        Map<Long, DocumentChunkEntity> chunksById =
+                new HashMap<>();
 
         for (DocumentChunkEntity chunk :
                 chunkRepository.findWithDocumentByIdIn(ids)) {
+
             chunksById.put(chunk.getId(), chunk);
         }
 
-        List<DocumentSearchResultDto> results = new ArrayList<>();
+        List<DocumentSearchResultDto> results =
+                new ArrayList<>();
 
         for (ScoredChunk best : top) {
 
-            DocumentChunkEntity chunk = chunksById.get(best.id());
+            DocumentChunkEntity chunk =
+                    chunksById.get(best.id());
 
             if (chunk == null) {
                 continue;
@@ -168,7 +223,8 @@ public class VectorStoreService {
                     chunk.getDocument().getFileName(),
                     chunk.getChunkIndex(),
                     chunk.getContent(),
-                    best.score()
+                    best.score(),
+                    chunk.getPageNumber()
             ));
         }
 

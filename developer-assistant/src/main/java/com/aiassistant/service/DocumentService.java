@@ -113,22 +113,33 @@ public class DocumentService {
                 );
             }
 
-            // Extract text from PDF
-            String extractedText;
-
+            // Extract text page-by-page so chunks can retain their PDF page number.
+            List<String> pageTexts = new ArrayList<>();
+            StringBuilder fullText = new StringBuilder();
             int pageCount;
 
-            try (PDDocument document =
-                         Loader.loadPDF(fileBytes)) {
+            try (PDDocument document = Loader.loadPDF(fileBytes)) {
 
                 pageCount = document.getNumberOfPages();
+                PDFTextStripper stripper = new PDFTextStripper();
 
-                PDFTextStripper stripper =
-                        new PDFTextStripper();
+                for (int pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
+                    stripper.setStartPage(pageNumber);
+                    stripper.setEndPage(pageNumber);
 
-                extractedText = stripper.getText(document)
-                        .trim();
+                    String pageText = stripper.getText(document).trim();
+                    pageTexts.add(pageText);
+
+                    if (!pageText.isBlank()) {
+                        if (!fullText.isEmpty()) {
+                            fullText.append("\n\n");
+                        }
+                        fullText.append(pageText);
+                    }
+                }
             }
+
+            String extractedText = fullText.toString();
 
             // Reject empty or scanned PDFs
             if (extractedText.isBlank()) {
@@ -147,7 +158,7 @@ public class DocumentService {
                             documentId,
                             fileName,
                             pageCount,
-                            extractedText
+                            pageTexts
                     );
 
             // Generate embeddings for all chunks (can take a while)
@@ -219,6 +230,7 @@ public class DocumentService {
             chunkDtos.add(
                     new DocumentChunkDto(
                             chunk.getChunkIndex(),
+                            chunk.getPageNumber(),
                             chunk.getContent().length(),
                             chunk.getContent()
                     )

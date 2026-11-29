@@ -1,4 +1,3 @@
-
 package com.aiassistant.service;
 
 import dev.langchain4j.data.embedding.Embedding;
@@ -12,6 +11,12 @@ import java.util.List;
 @Service
 public class EmbeddingService {
 
+    // nomic-embed-text is trained with task prefixes. Without them the
+    // similarity between a question and a matching chunk is much lower.
+    private static final String DOCUMENT_PREFIX = "search_document: ";
+
+    private static final String QUERY_PREFIX = "search_query: ";
+
     private final EmbeddingModel embeddingModel;
 
     public EmbeddingService(EmbeddingModel embeddingModel) {
@@ -24,8 +29,12 @@ public class EmbeddingService {
             throw new IllegalArgumentException("Chunks cannot be empty");
         }
 
+        List<TextSegment> prefixed = chunks.stream()
+                .map(chunk -> TextSegment.from(DOCUMENT_PREFIX + chunk.text()))
+                .toList();
+
         Response<List<Embedding>> response =
-                embeddingModel.embedAll(chunks);
+                embeddingModel.embedAll(prefixed);
 
         if (response.content().size() != chunks.size()) {
             throw new IllegalStateException(
@@ -49,7 +58,7 @@ public class EmbeddingService {
             throw new IllegalArgumentException("Search text cannot be empty");
         }
 
-        return embeddingModel.embed(text)
+        return embeddingModel.embed(QUERY_PREFIX + text)
                 .content()
                 .vector();
     }

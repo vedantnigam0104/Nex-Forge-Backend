@@ -24,7 +24,10 @@ public record ChatRequestDto(
         List<HistoryMessageDto> history,
 
         // null or false means normal chat
-        Boolean useRag
+        Boolean useRag,
+
+        // PDFs attached to this chat. null or empty searches all documents.
+        List<String> documentIds
 
 ) {
 }

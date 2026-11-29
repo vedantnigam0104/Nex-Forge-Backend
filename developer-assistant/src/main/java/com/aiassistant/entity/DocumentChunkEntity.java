@@ -48,6 +48,9 @@ public class DocumentChunkEntity {
     )
     private Long id;
 
+    @Column(name = "page_number")
+    private Integer pageNumber;
+
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "document_id", nullable = false)
     @OnDelete(action = OnDeleteAction.CASCADE)
@@ -70,12 +73,14 @@ public class DocumentChunkEntity {
     public DocumentChunkEntity(
             DocumentEntity document,
             int chunkIndex,
+            Integer pageNumber,
             String content,
             float[] embedding) {
 
         this.document = document;
         this.chunkIndex = chunkIndex;
-        // PostgreSQL text columns cannot store NUL characters
+        this.pageNumber = pageNumber;
+
         this.content = content.replace("\0", "");
         this.embedding = embedding.clone();
     }
@@ -90,6 +95,10 @@ public class DocumentChunkEntity {
 
     public int getChunkIndex() {
         return chunkIndex;
+    }
+
+    public Integer getPageNumber() {
+        return pageNumber;
     }
 
     public String getContent() {

@@ -21,6 +21,15 @@ public class Ollamaconfig {
     @Value("${ollama.timeout}")
     private long timeout;
 
+    // Ollama's default context window is only 2048-4096 tokens, so a prompt
+    // with document excerpts would be silently cut. Set it explicitly.
+    @Value("${ollama.num-ctx:4096}")
+    private int numCtx;
+
+    // Upper limit for the length of one reply (keeps replies fast)
+    @Value("${ollama.num-predict:1024}")
+    private int numPredict;
+
     @Bean
     public ChatModel chatModel() {
 
@@ -28,6 +37,11 @@ public class Ollamaconfig {
                 .baseUrl(baseUrl)
                 .modelName(modelName)
                 .temperature(0.2)
+                .numCtx(numCtx)
+                .numPredict(numPredict)
+                // A timed-out request must not be repeated: every attempt can
+                // take minutes and the repeats pile up inside Ollama
+                .maxRetries(1)
                 .timeout(Duration.ofSeconds(timeout))
                 .build();
     }

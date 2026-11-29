@@ -39,53 +39,67 @@ public class DocumentChunkingService {
             String documentId,
             String fileName,
             int pageCount,
-            String extractedText) {
+            List<String> pageTexts) {
 
-        if (extractedText == null || extractedText.isBlank()) {
+        if (pageTexts == null || pageTexts.isEmpty()) {
             throw new IllegalArgumentException(
-                    "Document text cannot be empty"
-            );
+                    "Document pages cannot be empty");
         }
 
-        // Attach document metadata
-        Metadata metadata = new Metadata()
-                .put("documentId", documentId)
-                .put("fileName", fileName)
-                .put("pageCount", pageCount);
-
-        // Convert extracted text into a LangChain4j Document
-        Document document = Document.from(
-                extractedText,
-                metadata
-        );
-
-        // Create recursive document splitter
         DocumentSplitter splitter =
                 DocumentSplitters.recursive(
                         chunkSize,
                         chunkOverlap
                 );
 
-        // Split document into smaller segments
-        List<TextSegment> segments = splitter.split(document);
-
-        // Add our own chunk index to every segment
         List<TextSegment> chunks = new ArrayList<>();
 
-        for (int i = 0; i < segments.size(); i++) {
+        int chunkIndex = 0;
 
-            TextSegment segment = segments.get(i);
+        for (int pageIndex = 0;
+             pageIndex < pageTexts.size();
+             pageIndex++) {
 
-            Metadata chunkMetadata = segment.metadata()
-                    .copy()
-                    .put("chunkIndex", i);
+            String pageText = pageTexts.get(pageIndex);
 
-            TextSegment chunk = TextSegment.from(
-                    segment.text(),
-                    chunkMetadata
-            );
+            if (pageText == null || pageText.isBlank()) {
+                continue;
+            }
 
-            chunks.add(chunk);
+            int pageNumber = pageIndex + 1;
+
+            Metadata metadata = new Metadata()
+                    .put("documentId", documentId)
+                    .put("fileName", fileName)
+                    .put("pageCount", pageCount)
+                    .put("pageNumber", pageNumber);
+
+            // Create a separate document for each PDF page
+            Document pageDocument =
+                    Document.from(pageText, metadata);
+
+            List<TextSegment> pageSegments =
+                    splitter.split(pageDocument);
+
+            for (TextSegment segment : pageSegments) {
+
+                Metadata chunkMetadata = segment.metadata()
+                        .copy()
+                        .put("chunkIndex", chunkIndex)
+                        .put("pageNumber", pageNumber);
+
+                chunks.add(TextSegment.from(
+                        segment.text(),
+                        chunkMetadata
+                ));
+
+                chunkIndex++;
+            }
+        }
+
+        if (chunks.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "No extractable text found in PDF pages");
         }
 
         return List.copyOf(chunks);
