@@ -1,28 +1,28 @@
-
 package com.aiassistant.controller;
 
 import com.aiassistant.dto.DocumentChunksResponse;
+import com.aiassistant.dto.DocumentSearchResultDto;
 import com.aiassistant.dto.DocumentUploadResponse;
 import com.aiassistant.service.DocumentService;
+import com.aiassistant.service.VectorStoreService;
 
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
-import com.aiassistant.dto.DocumentSearchResultDto;
-import com.aiassistant.service.InMemoryVectorStore;
-import org.springframework.web.bind.annotation.RequestParam;
+
 import java.util.List;
+
 @RestController
 @RequestMapping("/api/documents")
 public class DocumentController {
 
     private final DocumentService documentService;
 
-    private final InMemoryVectorStore vectorStore;
+    private final VectorStoreService vectorStore;
 
     public DocumentController(
             DocumentService documentService,
-            InMemoryVectorStore vectorStore) {
+            VectorStoreService vectorStore) {
 
         this.documentService = documentService;
         this.vectorStore = vectorStore;

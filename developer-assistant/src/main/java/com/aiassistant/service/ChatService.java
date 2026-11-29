@@ -3,12 +3,9 @@ package com.aiassistant.service;
 import com.aiassistant.dto.ChatResponseDto;
 import com.aiassistant.dto.HistoryMessageDto;
 
-import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.SystemMessage;
 import dev.langchain4j.data.message.UserMessage;
-import dev.langchain4j.memory.ChatMemory;
-import dev.langchain4j.memory.chat.MessageWindowChatMemory;
 import dev.langchain4j.model.chat.ChatModel;
 
 import org.slf4j.Logger;
@@ -21,8 +18,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
-
-
 @Service
 public class ChatService {
 
@@ -31,23 +26,42 @@ public class ChatService {
 
     private static final int MAX_MESSAGES = 20;
 
+    private static final int MAX_CHAT_ID_LENGTH = 100;
+
     private final ChatModel chatModel;
 
     private final PromptService promptService;
 
     private final RagService ragService;
 
-    // Separate memory for each conversation
-    private final ConcurrentHashMap<String, ChatMemory> chatMemories =
+    private final ChatHistoryService chatHistoryService;
+
+    // Per-conversation locks (conversations themselves live in PostgreSQL)
+    private final ConcurrentHashMap<String, ChatState> chatStates =
             new ConcurrentHashMap<>();
+
+    private static final class ChatState {
+
+        // Only one reply is generated at a time for a conversation
+        final Object generationLock = new Object();
+
+        // Guards epoch and the "save reply / clear chat" steps
+        final Object commitLock = new Object();
+
+        // Increased every time the conversation is cleared
+        long epoch;
+    }
 
     public ChatService(
             ChatModel chatModel,
-            PromptService promptService, RagService ragService) {
+            PromptService promptService,
+            RagService ragService,
+            ChatHistoryService chatHistoryService) {
 
         this.chatModel = chatModel;
         this.promptService = promptService;
         this.ragService = ragService;
+        this.chatHistoryService = chatHistoryService;
     }
 
     public ChatResponseDto chat(
@@ -104,6 +118,14 @@ public class ChatService {
             );
         }
 
+        if (chatId.length() > MAX_CHAT_ID_LENGTH) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Chat ID cannot be longer than "
+                            + MAX_CHAT_ID_LENGTH + " characters"
+            );
+        }
+
         if (message == null || message.isBlank()) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
@@ -119,7 +141,8 @@ public class ChatService {
                 ? ragService.retrieveContext(message, 5)
                 : "";
 
-        // Memory off: generate from the current message only
+        // Memory off: generate from the current message only.
+        // Nothing is read from or written to the database.
         if (!useMemory) {
 
             List<ChatMessage> messages = new ArrayList<>();
@@ -141,23 +164,33 @@ public class ChatService {
             return new ChatResponseDto(chatId, generate(messages));
         }
 
-        // Get existing memory or create a new one
-        ChatMemory memory = chatMemories.computeIfAbsent(
+        ChatState state = chatStates.computeIfAbsent(
                 chatId,
-                id -> MessageWindowChatMemory.builder()
-                        .id(id)
-                        .maxMessages(MAX_MESSAGES)
-                        .build()
+                id -> new ChatState()
         );
 
-        synchronized (memory) {
+        synchronized (state.generationLock) {
 
-            // Restore context sent by the client
-            if (memory.messages().isEmpty()) {
-                seedMemory(memory, history);
+            long epoch;
+
+            synchronized (state.commitLock) {
+                epoch = state.epoch;
             }
 
-            boolean hasHistory = !memory.messages().isEmpty();
+            // Load the latest messages of this conversation from PostgreSQL
+            List<ChatMessage> memory =
+                    chatHistoryService.loadRecent(chatId, MAX_MESSAGES);
+
+            // Nothing stored yet: restore context sent by the client
+            if (memory.isEmpty() && history != null && !history.isEmpty()) {
+                memory = chatHistoryService.seed(
+                        chatId,
+                        history,
+                        MAX_MESSAGES
+                );
+            }
+
+            boolean hasHistory = !memory.isEmpty();
 
             String systemPrompt = buildSystemPrompt(
                     role,
@@ -174,15 +207,28 @@ public class ChatService {
             List<ChatMessage> messages = new ArrayList<>();
 
             messages.add(SystemMessage.from(systemPrompt));
-            messages.addAll(memory.messages());
+            messages.addAll(memory);
             messages.add(userMessage);
 
             String aiResponse = generate(messages);
 
             // Store only the actual user question and AI response.
-            // Retrieved document context is not stored in chat memory.
-            memory.add(userMessage);
-            memory.add(AiMessage.from(aiResponse));
+            // Retrieved document context is not stored.
+            synchronized (state.commitLock) {
+
+                if (state.epoch == epoch) {
+                    chatHistoryService.saveExchange(
+                            chatId,
+                            message,
+                            aiResponse
+                    );
+                } else {
+                    // The chat was cleared (stop / regenerate / delete)
+                    // while this reply was being generated.
+                    log.info("Chat {} was cleared while generating; "
+                            + "reply not stored", chatId);
+                }
+            }
 
             return new ChatResponseDto(chatId, aiResponse);
         }
@@ -192,10 +238,14 @@ public class ChatService {
     // Clear conversation
     public void clearChat(String chatId) {
 
-        ChatMemory memory = chatMemories.remove(chatId);
+        ChatState state = chatStates.computeIfAbsent(
+                chatId,
+                id -> new ChatState()
+        );
 
-        if (memory != null) {
-            memory.clear();
+        synchronized (state.commitLock) {
+            state.epoch++;
+            chatHistoryService.clear(chatId);
         }
     }
 
@@ -227,32 +277,6 @@ public class ChatService {
                             + "running and the model is pulled.",
                     ex
             );
-        }
-    }
-
-    private void seedMemory(
-            ChatMemory memory,
-            List<HistoryMessageDto> history) {
-
-        if (history == null || history.isEmpty()) {
-            return;
-        }
-
-        int from = Math.max(0, history.size() - MAX_MESSAGES);
-
-        for (HistoryMessageDto item : history.subList(from, history.size())) {
-
-            if (item == null
-                    || item.content() == null
-                    || item.content().isBlank()) {
-                continue;
-            }
-
-            if ("user".equalsIgnoreCase(item.role())) {
-                memory.add(UserMessage.from(item.content()));
-            } else if ("assistant".equalsIgnoreCase(item.role())) {
-                memory.add(AiMessage.from(item.content()));
-            }
         }
     }
 
@@ -310,4 +334,3 @@ public class ChatService {
     }
 
 }
-

@@ -1,29 +1,29 @@
-
 package com.aiassistant.service;
-
-import com.aiassistant.dto.DocumentUploadResponse;
 
 import com.aiassistant.dto.DocumentChunkDto;
 import com.aiassistant.dto.DocumentChunksResponse;
+import com.aiassistant.dto.DocumentUploadResponse;
+import com.aiassistant.entity.DocumentEntity;
+import com.aiassistant.repository.DocumentChunkRepository;
+import com.aiassistant.repository.DocumentRepository;
 
-import java.util.ArrayList;
+import dev.langchain4j.data.segment.TextSegment;
 
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.io.IOException;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-
-import dev.langchain4j.data.segment.TextSegment;
-
+import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 @Service
 public class DocumentService {
@@ -33,24 +33,33 @@ public class DocumentService {
 
     private static final int PREVIEW_LENGTH = 1000;
 
+    private static final int MAX_FILE_NAME_LENGTH = 255;
+
+    private static final Logger log =
+            LoggerFactory.getLogger(DocumentService.class);
+
     private final DocumentChunkingService documentChunkingService;
 
     private final EmbeddingService embeddingService;
 
-    private final InMemoryVectorStore vectorStore;
+    private final VectorStoreService vectorStore;
 
-    // Temporary storage for extracted documents
-    private final ConcurrentHashMap<String, StoredDocument>
-            documents = new ConcurrentHashMap<>();
+    private final DocumentRepository documentRepository;
+
+    private final DocumentChunkRepository chunkRepository;
 
     public DocumentService(
             DocumentChunkingService documentChunkingService,
             EmbeddingService embeddingService,
-            InMemoryVectorStore vectorStore) {
+            VectorStoreService vectorStore,
+            DocumentRepository documentRepository,
+            DocumentChunkRepository chunkRepository) {
 
         this.documentChunkingService = documentChunkingService;
         this.embeddingService = embeddingService;
         this.vectorStore = vectorStore;
+        this.documentRepository = documentRepository;
+        this.chunkRepository = chunkRepository;
     }
 
     public DocumentUploadResponse uploadPdf(
@@ -81,6 +90,14 @@ public class DocumentService {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
                     "Only PDF files are supported"
+            );
+        }
+
+        if (fileName.length() > MAX_FILE_NAME_LENGTH) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "File name cannot be longer than "
+                            + MAX_FILE_NAME_LENGTH + " characters"
             );
         }
 
@@ -133,33 +150,22 @@ public class DocumentService {
                             extractedText
                     );
 
-// Generate embeddings for all chunks
+            // Generate embeddings for all chunks (can take a while)
             List<float[]> embeddings =
                     embeddingService.generateEmbeddings(chunks);
 
-            vectorStore.addDocument(
+            // Save the document, its chunks and embeddings in PostgreSQL
+            vectorStore.saveDocument(
                     documentId,
                     fileName,
+                    pageCount,
+                    extractedText.length(),
                     chunks,
                     embeddings
             );
 
-// Store document, chunks and embeddings
-            StoredDocument storedDocument =
-                    new StoredDocument(
-                            fileName,
-                            pageCount,
-                            extractedText,
-                            chunks,
-                            embeddings
-                    );
-
-            // Verify embedding generation
-            System.out.println("========== EMBEDDING TEST ==========");
-            System.out.println("Total chunks: " + chunks.size());
-            System.out.println("Total embeddings: " + embeddings.size());
-
-            documents.put(documentId, storedDocument);
+            log.info("Stored document {} ({}): {} chunks",
+                    documentId, fileName, chunks.size());
 
             // Generate text preview
             String preview = extractedText.substring(
@@ -197,52 +203,34 @@ public class DocumentService {
     public DocumentChunksResponse getDocumentChunks(
             String documentId) {
 
-        StoredDocument document = documents.get(documentId);
-
-        if (document == null) {
-            throw new ResponseStatusException(
-                    HttpStatus.NOT_FOUND,
-                    "Document not found: " + documentId
-            );
-        }
+        DocumentEntity document = documentRepository
+                .findById(documentId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Document not found: " + documentId
+                ));
 
         List<DocumentChunkDto> chunkDtos = new ArrayList<>();
 
-        for (int i = 0; i < document.chunks().size(); i++) {
-
-            TextSegment chunk = document.chunks().get(i);
+        for (DocumentChunkRepository.ChunkTextView chunk :
+                chunkRepository.findByDocument_IdOrderByChunkIndexAsc(
+                        documentId)) {
 
             chunkDtos.add(
                     new DocumentChunkDto(
-                            i,
-                            chunk.text().length(),
-                            chunk.text()
+                            chunk.getChunkIndex(),
+                            chunk.getContent().length(),
+                            chunk.getContent()
                     )
             );
         }
 
         return new DocumentChunksResponse(
                 documentId,
-                document.fileName(),
+                document.getFileName(),
                 chunkDtos.size(),
                 chunkDtos
         );
-    }
-
-    // Retrieve extracted text for upcoming RAG stages
-    public String getExtractedText(String documentId) {
-
-        StoredDocument document =
-                documents.get(documentId);
-
-        if (document == null) {
-            throw new ResponseStatusException(
-                    HttpStatus.NOT_FOUND,
-                    "Document not found: " + documentId
-            );
-        }
-
-        return document.extractedText();
     }
 
     private String getSafeFileName(String originalFileName) {
@@ -289,13 +277,4 @@ public class DocumentService {
 
         return false;
     }
-
-    // Internal representation of an uploaded document
-    private record StoredDocument(
-            String fileName,
-            int pageCount,
-            String extractedText,
-            List<TextSegment> chunks,
-            List<float[]> embeddings
-    ) {}
 }

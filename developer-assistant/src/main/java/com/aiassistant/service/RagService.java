@@ -1,4 +1,3 @@
-
 package com.aiassistant.service;
 
 import com.aiassistant.dto.DocumentSearchResultDto;
@@ -9,9 +8,9 @@ import java.util.List;
 @Service
 public class RagService {
 
-    private final InMemoryVectorStore vectorStore;
+    private final VectorStoreService vectorStore;
 
-    public RagService(InMemoryVectorStore vectorStore) {
+    public RagService(VectorStoreService vectorStore) {
         this.vectorStore = vectorStore;
     }
 
