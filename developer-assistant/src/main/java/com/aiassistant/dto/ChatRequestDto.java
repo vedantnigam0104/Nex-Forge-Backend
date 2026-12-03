@@ -27,7 +27,11 @@ public record ChatRequestDto(
         Boolean useRag,
 
         // PDFs attached to this chat. null or empty searches all documents.
-        List<String> documentIds
+        // PDFs attached to this chat. null or empty searches all documents.
+        List<String> documentIds,
+
+        // null means tools are enabled. false answers without any tool.
+        Boolean useTools
 
 ) {
 }

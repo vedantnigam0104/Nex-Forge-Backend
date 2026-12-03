@@ -31,7 +31,8 @@ public class ChatController {
                 request.memoryEnabled(),
                 request.history(),
                 request.useRag(),
-                request.documentIds()
+                request.documentIds(),
+                request.useTools()
         );
     }
 

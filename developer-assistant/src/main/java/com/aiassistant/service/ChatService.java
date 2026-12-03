@@ -2,6 +2,9 @@ package com.aiassistant.service;
 
 import com.aiassistant.dto.ChatResponseDto;
 import com.aiassistant.dto.HistoryMessageDto;
+import com.aiassistant.dto.ToolCallDto;
+import com.aiassistant.tool.ToolRouter;
+import com.aiassistant.tool.ToolSelection;
 
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.SystemMessage;
@@ -13,6 +16,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
@@ -26,9 +30,9 @@ public class ChatService {
 
     private static final int MAX_MESSAGES = 20;
 
-
-    // Document questions send excerpts too, so fewer old messages are used
-    private static final int MAX_RAG_MESSAGES = 6;
+    // Document and tool questions carry extra context (excerpts, tool
+    // schemas), so fewer old messages are used
+    private static final int MAX_CONTEXT_MESSAGES = 6;
 
     private static final int MAX_CHAT_ID_LENGTH = 100;
 
@@ -50,6 +54,10 @@ public class ChatService {
 
     private final ChatHistoryService chatHistoryService;
 
+    private final ToolRouter toolRouter;
+
+    private final ToolCallingService toolCallingService;
+
     // Per-conversation locks (conversations themselves live in PostgreSQL)
     private final ConcurrentHashMap<String, ChatState> chatStates =
             new ConcurrentHashMap<>();
@@ -66,16 +74,23 @@ public class ChatService {
         long epoch;
     }
 
+    // A generated answer and the tools that were called to produce it
+    private record Reply(String text, List<ToolCallDto> toolCalls) {}
+
     public ChatService(
             ChatModel chatModel,
             PromptService promptService,
             RagService ragService,
-            ChatHistoryService chatHistoryService) {
+            ChatHistoryService chatHistoryService,
+            ToolRouter toolRouter,
+            ToolCallingService toolCallingService) {
 
         this.chatModel = chatModel;
         this.promptService = promptService;
         this.ragService = ragService;
         this.chatHistoryService = chatHistoryService;
+        this.toolRouter = toolRouter;
+        this.toolCallingService = toolCallingService;
     }
 
     public ChatResponseDto chat(
@@ -151,6 +166,34 @@ public class ChatService {
             Boolean useRag,
             List<String> documentIds) {
 
+        return chat(
+                chatId,
+                message,
+                role,
+                programmingLanguage,
+                experienceLevel,
+                responseStyle,
+                memoryEnabled,
+                history,
+                useRag,
+                documentIds,
+                null
+        );
+    }
+
+    public ChatResponseDto chat(
+            String chatId,
+            String message,
+            String role,
+            String programmingLanguage,
+            String experienceLevel,
+            String responseStyle,
+            Boolean memoryEnabled,
+            List<HistoryMessageDto> history,
+            Boolean useRag,
+            List<String> documentIds,
+            Boolean useTools) {
+
         if (chatId == null || chatId.isBlank()) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
@@ -175,6 +218,7 @@ public class ChatService {
 
         boolean useMemory = memoryEnabled == null || memoryEnabled;
         boolean ragEnabled = Boolean.TRUE.equals(useRag);
+        boolean toolsEnabled = useTools == null || useTools;
 
         // Retrieve document context only when RAG is enabled
         String ragContext = "";
@@ -204,28 +248,39 @@ public class ChatService {
             }
         }
 
+        // Which tools (if any) can be relevant for this message.
+        // No match: the fast chat model answers without tools.
+        ToolSelection selection = toolsEnabled
+                ? toolRouter.select(message)
+                : ToolSelection.none();
+
+        String userContent = buildUserContent(message, ragEnabled, ragContext);
+
         // Memory off: generate from the current message only.
         // Nothing is read from or written to the database.
         if (!useMemory) {
 
-            List<ChatMessage> messages = new ArrayList<>();
+            String systemPrompt = buildSystemPrompt(
+                    role,
+                    programmingLanguage,
+                    experienceLevel,
+                    responseStyle,
+                    false,
+                    ragEnabled
+            );
 
-            messages.add(SystemMessage.from(
-                    buildSystemPrompt(
-                            role,
-                            programmingLanguage,
-                            experienceLevel,
-                            responseStyle,
-                            false,
-                            ragEnabled
-                    )
-            ));
+            Reply reply = respond(
+                    systemPrompt,
+                    List.of(),
+                    userContent,
+                    selection
+            );
 
-            messages.add(UserMessage.from(
-                    buildUserContent(message, ragEnabled, ragContext)
-            ));
-
-            return new ChatResponseDto(chatId, generate(messages));
+            return new ChatResponseDto(
+                    chatId,
+                    reply.text(),
+                    reply.toolCalls()
+            );
         }
 
         ChatState state = chatStates.computeIfAbsent(
@@ -241,7 +296,9 @@ public class ChatService {
                 epoch = state.epoch;
             }
 
-            int memoryLimit = ragEnabled ? MAX_RAG_MESSAGES : MAX_MESSAGES;
+            int memoryLimit = (ragEnabled || selection.hasTools())
+                    ? MAX_CONTEXT_MESSAGES
+                    : MAX_MESSAGES;
 
             // Load the latest messages of this conversation from PostgreSQL
             List<ChatMessage> memory =
@@ -267,27 +324,22 @@ public class ChatService {
                     ragEnabled
             );
 
-            UserMessage userMessage = UserMessage.from(
-                    buildUserContent(message, ragEnabled, ragContext)
+            Reply reply = respond(
+                    systemPrompt,
+                    memory,
+                    userContent,
+                    selection
             );
 
-            List<ChatMessage> messages = new ArrayList<>();
-
-            messages.add(SystemMessage.from(systemPrompt));
-            messages.addAll(memory);
-            messages.add(userMessage);
-
-            String aiResponse = generate(messages);
-
-            // Store only the actual user question and AI response.
-            // Retrieved document context is not stored.
+            // Store only the actual user question and the final answer.
+            // Retrieved document context and tool traffic are not stored.
             synchronized (state.commitLock) {
 
                 if (state.epoch == epoch) {
                     chatHistoryService.saveExchange(
                             chatId,
                             message,
-                            aiResponse
+                            reply.text()
                     );
                 } else {
                     // The chat was cleared (stop / regenerate / delete)
@@ -297,7 +349,11 @@ public class ChatService {
                 }
             }
 
-            return new ChatResponseDto(chatId, aiResponse);
+            return new ChatResponseDto(
+                    chatId,
+                    reply.text(),
+                    reply.toolCalls()
+            );
         }
     }
 
@@ -314,6 +370,41 @@ public class ChatService {
             state.epoch++;
             chatHistoryService.clear(chatId);
         }
+    }
+
+    // Generates the answer: with tools when some are relevant, otherwise
+    // (or when the tool model is unavailable) with the plain chat model
+    private Reply respond(
+            String systemPrompt,
+            List<ChatMessage> memory,
+            String userContent,
+            ToolSelection selection) {
+
+        if (selection.hasTools()) {
+
+            try {
+                ToolReply toolReply = toolCallingService.run(
+                        systemPrompt,
+                        memory,
+                        userContent,
+                        selection
+                );
+
+                return new Reply(toolReply.text(), toolReply.toolCalls());
+
+            } catch (ToolCallingUnavailableException ex) {
+                log.warn("Tool calling unavailable, answering without "
+                        + "tools: {}", ex.getMessage());
+            }
+        }
+
+        List<ChatMessage> messages = new ArrayList<>();
+
+        messages.add(SystemMessage.from(systemPrompt));
+        messages.addAll(memory);
+        messages.add(UserMessage.from(userContent));
+
+        return new Reply(generate(messages), List.of());
     }
 
     private String generate(List<ChatMessage> messages) {
