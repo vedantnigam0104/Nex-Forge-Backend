@@ -1,0 +1,90 @@
+package com.aiassistant.entity;
+
+import com.aiassistant.enums.UserRole;
+import jakarta.persistence.*;
+
+import java.time.Instant;
+import java.util.UUID;
+
+@Entity
+@Table(name = "app_users")
+public class UserEntity {
+
+    @Id
+    @Column(length = 36)
+    private String id;
+
+    @Column(nullable = false, unique = true)
+    private String email;
+
+    @Column(name = "password_hash")
+    private String passwordHash;
+
+    @Column(name = "firebase_uid", unique = true)
+    private String firebaseUid;
+
+    @Column(nullable = false)
+    private String name;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 20)
+    private UserRole role;
+
+    @Column(nullable = false)
+    private boolean enabled = true;
+
+    @Column(nullable = false, updatable = false)
+    private Instant createdAt;
+
+    protected UserEntity() {}
+
+    public UserEntity(
+            String name,
+            String email,
+            String passwordHash) {
+
+        this.id = UUID.randomUUID().toString();
+        this.name = name;
+        this.email = email.toLowerCase().trim();
+        this.passwordHash = passwordHash;
+        this.role = UserRole.USER;
+        this.enabled = true;
+        this.createdAt = Instant.now();
+    }
+
+    public void linkFirebase(String firebaseUid) {
+        this.firebaseUid = firebaseUid;
+    }
+
+    public String getId() {
+        return id;
+    }
+
+    public String getEmail() {
+        return email;
+    }
+
+    public String getPasswordHash() {
+        return passwordHash;
+    }
+
+    public String getFirebaseUid() {
+        return firebaseUid;
+    }
+
+    public String getName() {
+        return name;
+    }
+
+    public UserRole getRole() {
+        return role;
+    }
+
+    public boolean isEnabled() {
+        return enabled;
+    }
+
+    public Instant getCreatedAt() {
+        return createdAt;
+    }
+}
