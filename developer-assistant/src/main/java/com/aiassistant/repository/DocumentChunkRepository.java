@@ -28,9 +28,59 @@ public interface DocumentChunkRepository
         String getContent();
     }
 
+    @Query("""
+    select c.id as id, c.embedding as embedding
+    from DocumentChunkEntity c
+    where c.document.owner.id = :userId
+""")
+    List<ChunkVectorView> findVectorsByOwner(
+            @Param("userId") String userId
+    );
+
+    @Query("""
+    select c.id as id, c.embedding as embedding
+    from DocumentChunkEntity c
+    where c.document.owner.id = :userId
+    and c.document.id in :documentIds
+""")
+    List<ChunkVectorView> findVectorsByOwnerAndDocumentIds(
+            @Param("userId") String userId,
+            @Param("documentIds") Collection<String> documentIds
+    );
+
+    @Query("""
+    select c from DocumentChunkEntity c
+    join fetch c.document d
+    where c.id in :ids
+    and d.owner.id = :userId
+""")
+    List<DocumentChunkEntity> findWithDocumentByIdInAndOwner(
+            @Param("ids") Collection<Long> ids,
+            @Param("userId") String userId
+    );
+
     @Query("select c.id as id, c.embedding as embedding from DocumentChunkEntity c")
     List<ChunkVectorView> findAllVectors();
 
+    @Query("""
+    select c.chunkIndex as chunkIndex,
+           c.pageNumber as pageNumber,
+           c.content as content
+    from DocumentChunkEntity c
+    where c.document.id = :documentId
+    and c.document.owner.id = :userId
+    order by c.chunkIndex asc
+""")
+    List<ChunkTextView> findOwnedDocumentChunks(
+            @Param("documentId") String documentId,
+            @Param("userId") String userId
+    );
+
+    List<ChunkTextView>
+    findByDocument_IdAndDocument_Owner_IdOrderByChunkIndexAsc(
+            String documentId,
+            String userId
+    );
     // Same as findAllVectors, limited to the given documents
     @Query("""
             select c.id as id, c.embedding as embedding

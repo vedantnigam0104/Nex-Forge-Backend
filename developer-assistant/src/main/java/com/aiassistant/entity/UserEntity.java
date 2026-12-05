@@ -4,6 +4,8 @@ import com.aiassistant.enums.UserRole;
 import jakarta.persistence.*;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 @Entity
@@ -35,6 +37,12 @@ public class UserEntity {
 
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
+
+    @OneToMany(mappedBy = "owner")
+    private List<ConversationEntity> conversations = new ArrayList<>();
+
+    @OneToMany(mappedBy = "owner")
+    private List<DocumentEntity> documents = new ArrayList<>();
 
     protected UserEntity() {}
 

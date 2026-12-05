@@ -1,23 +1,25 @@
 package com.aiassistant.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
-
+import jakarta.persistence.*;
 import java.time.Instant;
 
-/**
- * An uploaded PDF. Its text is stored as chunks in
- * {@link DocumentChunkEntity}.
- */
 @Entity
-@Table(name = "documents")
+@Table(
+        name = "documents",
+        indexes = @Index(
+                name = "idx_document_owner",
+                columnList = "owner_id"
+        )
+)
 public class DocumentEntity {
 
     @Id
-    @Column(name = "id", length = 36, nullable = false, updatable = false)
+    @Column(length = 36, nullable = false, updatable = false)
     private String id;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "owner_id", nullable = false)
+    private UserEntity owner;
 
     @Column(name = "file_name", nullable = false, length = 255)
     private String fileName;
@@ -31,17 +33,17 @@ public class DocumentEntity {
     @Column(name = "uploaded_at", nullable = false, updatable = false)
     private Instant uploadedAt;
 
-    protected DocumentEntity() {
-        // required by JPA
-    }
+    protected DocumentEntity() {}
 
     public DocumentEntity(
             String id,
+            UserEntity owner,
             String fileName,
             int pageCount,
             int characterCount) {
 
         this.id = id;
+        this.owner = owner;
         this.fileName = fileName;
         this.pageCount = pageCount;
         this.characterCount = characterCount;
@@ -50,6 +52,10 @@ public class DocumentEntity {
 
     public String getId() {
         return id;
+    }
+
+    public UserEntity getOwner() {
+        return owner;
     }
 
     public String getFileName() {

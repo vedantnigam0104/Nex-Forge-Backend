@@ -1,5 +1,6 @@
 package com.aiassistant.controller;
 
+import com.aiassistant.auth.CurrentUser;
 import com.aiassistant.dto.ChatRequestDto;
 import com.aiassistant.dto.ChatResponseDto;
 import com.aiassistant.service.ChatService;
@@ -12,8 +13,12 @@ public class ChatController {
 
     private final ChatService chatService;
 
-    public ChatController(ChatService chatService) {
+    private final CurrentUser currentUser;
+
+    public ChatController(ChatService chatService, CurrentUser currentUser) {
         this.chatService = chatService;
+
+        this.currentUser = currentUser;
     }
 
 
@@ -22,6 +27,7 @@ public class ChatController {
             @RequestBody ChatRequestDto request) {
 
         return chatService.chat(
+                currentUser.id(),
                 request.chatId(),
                 request.message(),
                 request.role(),
@@ -39,7 +45,10 @@ public class ChatController {
     @DeleteMapping("/{chatId}")
     public String clearChat(@PathVariable String chatId) {
 
-        chatService.clearChat(chatId);
+        chatService.clearChat(
+                currentUser.id(),
+                chatId
+        );
 
         return "Conversation cleared successfully";
     }

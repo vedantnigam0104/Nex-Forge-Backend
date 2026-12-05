@@ -13,4 +13,6 @@ public interface UserRepository
     Optional<UserEntity> findByFirebaseUid(String firebaseUid);
 
     boolean existsByEmail(String email);
+
+    Optional<UserEntity> findByIdAndEnabledTrue(String id);
 }

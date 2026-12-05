@@ -12,6 +12,7 @@ import java.util.List;
 
 public interface ChatMessageRepository
         extends JpaRepository<ChatMessageEntity, Long> {
+    boolean existsByConversation_Id(String chatId);
 
     // Newest first; the caller reverses the list
     @Query("""

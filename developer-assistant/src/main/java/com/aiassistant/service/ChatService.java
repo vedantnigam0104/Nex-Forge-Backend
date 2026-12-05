@@ -1,3 +1,4 @@
+
 package com.aiassistant.service;
 
 import com.aiassistant.dto.ChatResponseDto;
@@ -30,14 +31,13 @@ public class ChatService {
 
     private static final int MAX_MESSAGES = 20;
 
-    // Document and tool questions carry extra context (excerpts, tool
-    // schemas), so fewer old messages are used
+    // Document and tool questions carry extra context,
+    // so fewer old messages are used.
     private static final int MAX_CONTEXT_MESSAGES = 6;
 
     private static final int MAX_CHAT_ID_LENGTH = 100;
 
-    // Questions about the document as a whole ("summarize", "what is this
-    // PDF about") cannot be answered by similarity search on one sentence.
+    // Questions about the document as a whole.
     private static final Pattern OVERVIEW_PATTERN = Pattern.compile(
             "\\b(summar\\w*|overview|tl;?dr|key points|main points|"
                     + "(what is|what's|about|describe|explain|tell me about)"
@@ -58,23 +58,30 @@ public class ChatService {
 
     private final ToolCallingService toolCallingService;
 
-    // Per-conversation locks (conversations themselves live in PostgreSQL)
-    private final ConcurrentHashMap<String, ChatState> chatStates =
+    /*
+     * Conversation locks are scoped by BOTH userId and chatId.
+     *
+     * This prevents two different users using the same chatId
+     * from sharing the same in-memory synchronization state.
+     */
+    private final ConcurrentHashMap<ChatKey, ChatState> chatStates =
             new ConcurrentHashMap<>();
+
+    private record ChatKey(String userId, String chatId) {}
 
     private static final class ChatState {
 
-        // Only one reply is generated at a time for a conversation
+        // Only one reply is generated at a time for a conversation.
         final Object generationLock = new Object();
 
-        // Guards epoch and the "save reply / clear chat" steps
+        // Guards epoch and the save reply / clear chat steps.
         final Object commitLock = new Object();
 
-        // Increased every time the conversation is cleared
+        // Increased every time the conversation is cleared.
         long epoch;
     }
 
-    // A generated answer and the tools that were called to produce it
+    // A generated answer and the tools called to produce it.
     private record Reply(String text, List<ToolCallDto> toolCalls) {}
 
     public ChatService(
@@ -93,95 +100,14 @@ public class ChatService {
         this.toolCallingService = toolCallingService;
     }
 
+    /*
+     * Main chat method.
+     *
+     * userId must come from the authenticated SecurityContext.
+     * Do not accept it directly from the frontend.
+     */
     public ChatResponseDto chat(
-            String chatId,
-            String message) {
-
-        return chat(
-                chatId,
-                message,
-                null,
-                null,
-                null,
-                null
-        );
-    }
-
-    public ChatResponseDto chat(
-            String chatId,
-            String message,
-            String role,
-            String programmingLanguage,
-            String experienceLevel,
-            String responseStyle) {
-
-        return chat(
-                chatId,
-                message,
-                role,
-                programmingLanguage,
-                experienceLevel,
-                responseStyle,
-                null,
-                null,
-                false
-        );
-    }
-
-
-    public ChatResponseDto chat(
-            String chatId,
-            String message,
-            String role,
-            String programmingLanguage,
-            String experienceLevel,
-            String responseStyle,
-            Boolean memoryEnabled,
-            List<HistoryMessageDto> history,
-            Boolean useRag) {
-
-        return chat(
-                chatId,
-                message,
-                role,
-                programmingLanguage,
-                experienceLevel,
-                responseStyle,
-                memoryEnabled,
-                history,
-                useRag,
-                null
-        );
-    }
-
-    public ChatResponseDto chat(
-            String chatId,
-            String message,
-            String role,
-            String programmingLanguage,
-            String experienceLevel,
-            String responseStyle,
-            Boolean memoryEnabled,
-            List<HistoryMessageDto> history,
-            Boolean useRag,
-            List<String> documentIds) {
-
-        return chat(
-                chatId,
-                message,
-                role,
-                programmingLanguage,
-                experienceLevel,
-                responseStyle,
-                memoryEnabled,
-                history,
-                useRag,
-                documentIds,
-                null
-        );
-    }
-
-    public ChatResponseDto chat(
+            String userId,
             String chatId,
             String message,
             String role,
@@ -194,33 +120,20 @@ public class ChatService {
             List<String> documentIds,
             Boolean useTools) {
 
-        if (chatId == null || chatId.isBlank()) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "Chat ID cannot be empty"
-            );
-        }
-
-        if (chatId.length() > MAX_CHAT_ID_LENGTH) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "Chat ID cannot be longer than "
-                            + MAX_CHAT_ID_LENGTH + " characters"
-            );
-        }
-
-        if (message == null || message.isBlank()) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "Message cannot be empty"
-            );
-        }
+        validateUserId(userId);
+        validateChatId(chatId);
+        validateMessage(message);
 
         boolean useMemory = memoryEnabled == null || memoryEnabled;
         boolean ragEnabled = Boolean.TRUE.equals(useRag);
         boolean toolsEnabled = useTools == null || useTools;
 
-        // Retrieve document context only when RAG is enabled
+        /*
+         * STEP 1: Retrieve RAG context.
+         *
+         * Both overview and semantic retrieval receive userId.
+         * RagService and VectorStoreService enforce ownership.
+         */
         String ragContext = "";
 
         if (ragEnabled) {
@@ -228,15 +141,26 @@ public class ChatService {
             boolean overview = isOverviewRequest(message);
 
             ragContext = overview
-                    ? ragService.retrieveOverviewContext(documentIds)
-                    : ragService.retrieveContext(message, 5, documentIds);
+                    ? ragService.retrieveOverviewContext(
+                    documentIds,
+                    userId
+            )
+                    : ragService.retrieveContext(
+                    message,
+                    5,
+                    documentIds,
+                    userId
+            );
 
-            log.info("RAG: mode={}, documents={}, contextChars={}",
+            log.info(
+                    "RAG: userId={}, mode={}, documents={}, contextChars={}",
+                    userId,
                     overview ? "overview" : "semantic",
                     documentIds == null ? "all" : documentIds.size(),
-                    ragContext.length());
+                    ragContext.length()
+            );
 
-            // Don't let the model answer without document evidence
+            // Don't let the model answer without document evidence.
             if (ragContext.isBlank()) {
 
                 return new ChatResponseDto(
@@ -248,16 +172,25 @@ public class ChatService {
             }
         }
 
-        // Which tools (if any) can be relevant for this message.
-        // No match: the fast chat model answers without tools.
+        /*
+         * STEP 2: Select relevant tools.
+         */
         ToolSelection selection = toolsEnabled
                 ? toolRouter.select(message)
                 : ToolSelection.none();
 
-        String userContent = buildUserContent(message, ragEnabled, ragContext);
+        String userContent = buildUserContent(
+                message,
+                ragEnabled,
+                ragContext
+        );
 
-        // Memory off: generate from the current message only.
-        // Nothing is read from or written to the database.
+        /*
+         * STEP 3: Handle memory-disabled requests.
+         *
+         * Nothing is loaded from or saved to chat history.
+         * RAG and tool calling can still work.
+         */
         if (!useMemory) {
 
             String systemPrompt = buildSystemPrompt(
@@ -283,9 +216,14 @@ public class ChatService {
             );
         }
 
+        /*
+         * STEP 4: Get a user-specific conversation state.
+         */
+        ChatKey chatKey = new ChatKey(userId, chatId);
+
         ChatState state = chatStates.computeIfAbsent(
-                chatId,
-                id -> new ChatState()
+                chatKey,
+                key -> new ChatState()
         );
 
         synchronized (state.generationLock) {
@@ -300,14 +238,27 @@ public class ChatService {
                     ? MAX_CONTEXT_MESSAGES
                     : MAX_MESSAGES;
 
-            // Load the latest messages of this conversation from PostgreSQL
+            /*
+             * STEP 5: Load conversation history.
+             *
+             * The userId prevents loading another user's messages.
+             */
             List<ChatMessage> memory =
-                    chatHistoryService.loadRecent(chatId, memoryLimit);
+                    chatHistoryService.loadRecent(
+                            chatId,
+                            userId,
+                            memoryLimit
+                    );
 
-            // Nothing stored yet: restore context sent by the client
+            /*
+             * STEP 6: Restore frontend-provided history if the
+             * conversation does not have persisted messages yet.
+             */
             if (memory.isEmpty() && history != null && !history.isEmpty()) {
+
                 memory = chatHistoryService.seed(
                         chatId,
+                        userId,
                         history,
                         memoryLimit
                 );
@@ -315,6 +266,9 @@ public class ChatService {
 
             boolean hasHistory = !memory.isEmpty();
 
+            /*
+             * STEP 7: Build the system prompt.
+             */
             String systemPrompt = buildSystemPrompt(
                     role,
                     programmingLanguage,
@@ -324,6 +278,11 @@ public class ChatService {
                     ragEnabled
             );
 
+            /*
+             * STEP 8: Generate the answer.
+             *
+             * Tool calling is preserved.
+             */
             Reply reply = respond(
                     systemPrompt,
                     memory,
@@ -331,21 +290,31 @@ public class ChatService {
                     selection
             );
 
-            // Store only the actual user question and the final answer.
-            // Retrieved document context and tool traffic are not stored.
+            /*
+             * STEP 9: Save the exchange.
+             *
+             * Save only if the conversation was not cleared
+             * while the model was generating the answer.
+             */
             synchronized (state.commitLock) {
 
                 if (state.epoch == epoch) {
+
                     chatHistoryService.saveExchange(
                             chatId,
+                            userId,
                             message,
                             reply.text()
                     );
+
                 } else {
-                    // The chat was cleared (stop / regenerate / delete)
-                    // while this reply was being generated.
-                    log.info("Chat {} was cleared while generating; "
-                            + "reply not stored", chatId);
+
+                    log.info(
+                            "Chat {} for user {} was cleared while generating; "
+                                    + "reply not stored",
+                            chatId,
+                            userId
+                    );
                 }
             }
 
@@ -357,23 +326,39 @@ public class ChatService {
         }
     }
 
+    /*
+     * Clear conversation.
+     *
+     * Both userId and chatId are required.
+     */
+    public void clearChat(String userId, String chatId) {
 
-    // Clear conversation
-    public void clearChat(String chatId) {
+        validateUserId(userId);
+        validateChatId(chatId);
+
+        ChatKey chatKey = new ChatKey(userId, chatId);
 
         ChatState state = chatStates.computeIfAbsent(
-                chatId,
-                id -> new ChatState()
+                chatKey,
+                key -> new ChatState()
         );
 
         synchronized (state.commitLock) {
+
             state.epoch++;
-            chatHistoryService.clear(chatId);
+
+            chatHistoryService.clear(
+                    chatId,
+                    userId
+            );
         }
     }
 
-    // Generates the answer: with tools when some are relevant, otherwise
-    // (or when the tool model is unavailable) with the plain chat model
+    /*
+     * Generates the answer:
+     * - Uses tools when relevant.
+     * - Falls back to the normal chat model if tool calling is unavailable.
+     */
     private Reply respond(
             String systemPrompt,
             List<ChatMessage> memory,
@@ -383,6 +368,7 @@ public class ChatService {
         if (selection.hasTools()) {
 
             try {
+
                 ToolReply toolReply = toolCallingService.run(
                         systemPrompt,
                         memory,
@@ -390,11 +376,17 @@ public class ChatService {
                         selection
                 );
 
-                return new Reply(toolReply.text(), toolReply.toolCalls());
+                return new Reply(
+                        toolReply.text(),
+                        toolReply.toolCalls()
+                );
 
             } catch (ToolCallingUnavailableException ex) {
-                log.warn("Tool calling unavailable, answering without "
-                        + "tools: {}", ex.getMessage());
+
+                log.warn(
+                        "Tool calling unavailable, answering without tools: {}",
+                        ex.getMessage()
+                );
             }
         }
 
@@ -404,18 +396,26 @@ public class ChatService {
         messages.addAll(memory);
         messages.add(UserMessage.from(userContent));
 
-        return new Reply(generate(messages), List.of());
+        return new Reply(
+                generate(messages),
+                List.of()
+        );
     }
 
+    /*
+     * Normal LLM generation.
+     */
     private String generate(List<ChatMessage> messages) {
 
         try {
+
             String text = chatModel
                     .chat(messages)
                     .aiMessage()
                     .text();
 
             if (text == null || text.isBlank()) {
+
                 throw new ResponseStatusException(
                         HttpStatus.BAD_GATEWAY,
                         "The model returned an empty response"
@@ -425,8 +425,11 @@ public class ChatService {
             return text;
 
         } catch (ResponseStatusException ex) {
+
             throw ex;
+
         } catch (RuntimeException ex) {
+
             log.error("Chat model call failed", ex);
 
             throw new ResponseStatusException(
@@ -438,13 +441,19 @@ public class ChatService {
         }
     }
 
+    /*
+     * Detect document overview requests.
+     */
     private boolean isOverviewRequest(String message) {
+
         return OVERVIEW_PATTERN.matcher(message).find();
     }
 
-    // The document excerpts go into the user message, right next to the
-    // question. Small models follow them much better there than at the end
-    // of a long system prompt.
+    /*
+     * Build user content.
+     *
+     * Retrieved document excerpts are added beside the question.
+     */
     private String buildUserContent(
             String message,
             boolean ragEnabled,
@@ -460,6 +469,9 @@ public class ChatService {
                 + message;
     }
 
+    /*
+     * Build system prompt.
+     */
     private String buildSystemPrompt(
             String role,
             String programmingLanguage,
@@ -468,14 +480,13 @@ public class ChatService {
             boolean hasHistory,
             boolean ragEnabled) {
 
-        String systemPrompt =
-                promptService.buildSystemPrompt(
-                        role,
-                        programmingLanguage,
-                        experienceLevel,
-                        responseStyle,
-                        hasHistory
-                );
+        String systemPrompt = promptService.buildSystemPrompt(
+                role,
+                programmingLanguage,
+                experienceLevel,
+                responseStyle,
+                hasHistory
+        );
 
         if (!ragEnabled) {
             return systemPrompt;
@@ -499,4 +510,48 @@ public class ChatService {
         return systemPrompt + "\n\n" + ragInstructions;
     }
 
+    /*
+     * Basic request validation.
+     */
+    private void validateUserId(String userId) {
+
+        if (userId == null || userId.isBlank()) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED,
+                    "Authenticated user is required"
+            );
+        }
+    }
+
+    private void validateChatId(String chatId) {
+
+        if (chatId == null || chatId.isBlank()) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Chat ID cannot be empty"
+            );
+        }
+
+        if (chatId.length() > MAX_CHAT_ID_LENGTH) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Chat ID cannot be longer than "
+                            + MAX_CHAT_ID_LENGTH + " characters"
+            );
+        }
+    }
+
+    private void validateMessage(String message) {
+
+        if (message == null || message.isBlank()) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Message cannot be empty"
+            );
+        }
+    }
 }

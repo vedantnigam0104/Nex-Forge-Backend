@@ -1,5 +1,7 @@
-package com.aiassistant.service;
 
+package com.aiassistant.service;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import com.aiassistant.dto.*;
 import com.aiassistant.auth.JwtService;
 import com.aiassistant.entity.UserEntity;
@@ -8,14 +10,14 @@ import com.aiassistant.repository.UserRepository;
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.auth.FirebaseToken;
 
-import dev.langchain4j.exception.AuthenticationException;
 import org.springframework.http.HttpStatus;
-import org.springframework.security.authentication.*;
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
-
 
 @Service
 public class AuthService {
@@ -24,23 +26,32 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final AuthenticationManager authenticationManager;
     private final JwtService jwtService;
+    private final RefreshTokenService refreshTokenService;
+
+    private static final Logger log =
+            LoggerFactory.getLogger(AuthService.class);
 
     public AuthService(
             UserRepository userRepository,
             PasswordEncoder passwordEncoder,
             AuthenticationManager authenticationManager,
-            JwtService jwtService) {
+            JwtService jwtService,
+            RefreshTokenService refreshTokenService) {
 
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.authenticationManager = authenticationManager;
         this.jwtService = jwtService;
+        this.refreshTokenService = refreshTokenService;
     }
 
+    /**
+     * Register a new email/password user.
+     */
     @Transactional
     public AuthResponse register(RegisterRequest request) {
 
-        String email = request.email().trim().toLowerCase();
+        String email = normalizeEmail(request.email());
 
         if (userRepository.existsByEmail(email)) {
             throw new ResponseStatusException(
@@ -55,16 +66,21 @@ public class AuthService {
                 passwordEncoder.encode(request.password())
         );
 
-        userRepository.save(user);
+        user = userRepository.save(user);
 
         return createAuthResponse(user);
     }
 
+    /**
+     * Authenticate an existing email/password user.
+     */
+    @Transactional
     public AuthResponse login(LoginRequest request) {
 
-        String email = request.email().trim().toLowerCase();
+        String email = normalizeEmail(request.email());
 
         try {
+
             authenticationManager.authenticate(
                     new UsernamePasswordAuthenticationToken(
                             email,
@@ -73,6 +89,7 @@ public class AuthService {
             );
 
         } catch (AuthenticationException ex) {
+
             throw new ResponseStatusException(
                     HttpStatus.UNAUTHORIZED,
                     "Invalid email or password"
@@ -81,11 +98,24 @@ public class AuthService {
 
         UserEntity user = userRepository
                 .findByEmail(email)
-                .orElseThrow();
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.UNAUTHORIZED,
+                        "Invalid email or password"
+                ));
+
+        if (!user.isEnabled()) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Account is disabled"
+            );
+        }
 
         return createAuthResponse(user);
     }
 
+    /**
+     * Authenticate using a Firebase Google ID token.
+     */
     @Transactional
     public AuthResponse googleLogin(GoogleLoginRequest request) {
 
@@ -96,7 +126,6 @@ public class AuthService {
                             .verifyIdToken(request.idToken(), true);
 
             String firebaseUid = decodedToken.getUid();
-
             String email = decodedToken.getEmail();
 
             boolean emailVerified = Boolean.TRUE.equals(
@@ -110,16 +139,16 @@ public class AuthService {
                 );
             }
 
-            email = email.toLowerCase().trim();
+            email = normalizeEmail(email);
 
             String finalEmail = email;
+
             UserEntity user = userRepository
                     .findByFirebaseUid(firebaseUid)
                     .orElseGet(() -> linkOrCreateGoogleUser(
                             firebaseUid,
                             finalEmail,
-                            decodedToken.getName(),
-                            emailVerified
+                            decodedToken.getName()
                     ));
 
             if (!user.isEnabled()) {
@@ -132,9 +161,13 @@ public class AuthService {
             return createAuthResponse(user);
 
         } catch (ResponseStatusException ex) {
+
             throw ex;
 
         } catch (Exception ex) {
+
+            log.error("Firebase Google authentication failed", ex);
+
             throw new ResponseStatusException(
                     HttpStatus.UNAUTHORIZED,
                     "Invalid or expired Firebase ID token"
@@ -142,14 +175,15 @@ public class AuthService {
         }
     }
 
+    /**
+     * Link an existing email account with Google,
+     * or create a new Google account.
+     */
     private UserEntity linkOrCreateGoogleUser(
             String firebaseUid,
             String email,
-            String displayName,
-            boolean emailVerified) {
+            String displayName) {
 
-        // Link an existing email/password account only after
-        // Firebase has confirmed the email address.
         UserEntity user = userRepository.findByEmail(email)
                 .orElseGet(() -> new UserEntity(
                         displayName == null || displayName.isBlank()
@@ -159,8 +193,15 @@ public class AuthService {
                         null
                 ));
 
-        if (user.getFirebaseUid() != null &&
-                !user.getFirebaseUid().equals(firebaseUid)) {
+        if (!user.isEnabled()) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Account is disabled"
+            );
+        }
+
+        if (user.getFirebaseUid() != null
+                && !user.getFirebaseUid().equals(firebaseUid)) {
 
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT,
@@ -172,13 +213,45 @@ public class AuthService {
 
         return userRepository.save(user);
     }
+    public void logout(String refreshToken) {
+        refreshTokenService.revoke(refreshToken);
+    }
 
+    @Transactional
+    public TokenPairResponse refresh(String rawToken) {
+
+        RefreshTokenService.RotationResult result =
+                refreshTokenService.rotate(rawToken);
+
+        return new TokenPairResponse(
+                jwtService.generateToken(result.user()),
+                result.refreshToken(),
+                "Bearer",
+                jwtService.getExpirationMs() / 1000,
+                new AuthResponse.UserInfo(
+                        result.user().getId(),
+                        result.user().getName(),
+                        result.user().getEmail(),
+                        result.user().getRole().name()
+                )
+        );
+    }
+
+    /**
+     * Creates an access JWT and a refresh token.
+     */
     private AuthResponse createAuthResponse(UserEntity user) {
 
-        String token = jwtService.generateToken(user);
+        // Generate short-lived access JWT.
+        String accessToken = jwtService.generateToken(user);
+
+        // Generate and persist the refresh token hash.
+        RefreshTokenService.IssuedRefreshToken issuedRefreshToken =
+                refreshTokenService.issue(user);
 
         return new AuthResponse(
-                token,
+                accessToken,
+                issuedRefreshToken.rawToken(),
                 "Bearer",
                 jwtService.getExpirationMs() / 1000,
                 new AuthResponse.UserInfo(
@@ -188,5 +261,20 @@ public class AuthService {
                         user.getRole().name()
                 )
         );
+    }
+
+    /**
+     * Normalize email addresses consistently.
+     */
+    private String normalizeEmail(String email) {
+
+        if (email == null || email.isBlank()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Email is required"
+            );
+        }
+
+        return email.trim().toLowerCase(java.util.Locale.ROOT);
     }
 }

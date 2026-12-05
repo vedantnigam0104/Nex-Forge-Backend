@@ -1,22 +1,25 @@
 package com.aiassistant.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
-
+import jakarta.persistence.*;
 import java.time.Instant;
 
-/**
- * One chat conversation. The id is the chatId sent by the frontend.
- */
 @Entity
-@Table(name = "conversations")
+@Table(
+        name = "conversations",
+        indexes = @Index(
+                name = "idx_conversation_owner",
+                columnList = "owner_id"
+        )
+)
 public class ConversationEntity {
 
     @Id
-    @Column(name = "id", length = 100, nullable = false, updatable = false)
+    @Column(length = 100, nullable = false, updatable = false)
     private String id;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "owner_id", nullable = false)
+    private UserEntity owner;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -24,12 +27,12 @@ public class ConversationEntity {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
-    protected ConversationEntity() {
-        // required by JPA
-    }
+    protected ConversationEntity() {}
 
-    public ConversationEntity(String id) {
+    public ConversationEntity(String id, UserEntity owner) {
         this.id = id;
+        this.owner = owner;
+
         Instant now = Instant.now();
         this.createdAt = now;
         this.updatedAt = now;
@@ -41,6 +44,10 @@ public class ConversationEntity {
 
     public String getId() {
         return id;
+    }
+
+    public UserEntity getOwner() {
+        return owner;
     }
 
     public Instant getCreatedAt() {

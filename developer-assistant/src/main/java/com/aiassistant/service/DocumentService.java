@@ -1,3 +1,4 @@
+
 package com.aiassistant.service;
 
 import com.aiassistant.dto.DocumentChunkDto;
@@ -5,6 +6,7 @@ import com.aiassistant.dto.DocumentChunksResponse;
 import com.aiassistant.dto.DocumentUploadResponse;
 import com.aiassistant.entity.DocumentEntity;
 import com.aiassistant.repository.DocumentChunkRepository;
+import com.aiassistant.repository.DocumentChunkRepository.ChunkTextView;
 import com.aiassistant.repository.DocumentRepository;
 
 import dev.langchain4j.data.segment.TextSegment;
@@ -15,6 +17,7 @@ import org.apache.pdfbox.text.PDFTextStripper;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
@@ -23,6 +26,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 @Service
@@ -62,11 +66,20 @@ public class DocumentService {
         this.chunkRepository = chunkRepository;
     }
 
+    /*
+     * Upload PDF for the authenticated user.
+     *
+     * userId must come from the authenticated SecurityContext.
+     */
     public DocumentUploadResponse uploadPdf(
-            MultipartFile file) {
+            MultipartFile file,
+            String userId) {
+
+        validateUserId(userId);
 
         // Validate empty file
         if (file == null || file.isEmpty()) {
+
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
                     "Please upload a PDF file"
@@ -75,6 +88,7 @@ public class DocumentService {
 
         // Validate file size
         if (file.getSize() > MAX_FILE_SIZE) {
+
             throw new ResponseStatusException(
                     HttpStatus.PAYLOAD_TOO_LARGE,
                     "PDF file cannot exceed 10 MB"
@@ -86,7 +100,8 @@ public class DocumentService {
                 file.getOriginalFilename()
         );
 
-        if (!fileName.toLowerCase().endsWith(".pdf")) {
+        if (!fileName.toLowerCase(Locale.ROOT).endsWith(".pdf")) {
+
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
                     "Only PDF files are supported"
@@ -94,6 +109,7 @@ public class DocumentService {
         }
 
         if (fileName.length() > MAX_FILE_NAME_LENGTH) {
+
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
                     "File name cannot be longer than "
@@ -107,33 +123,46 @@ public class DocumentService {
 
             // Validate actual PDF file signature
             if (!hasPdfSignature(fileBytes)) {
+
                 throw new ResponseStatusException(
                         HttpStatus.BAD_REQUEST,
                         "Uploaded file is not a valid PDF"
                 );
             }
 
-            // Extract text page-by-page so chunks can retain their PDF page number.
+            /*
+             * Extract text page-by-page so chunks retain
+             * their original PDF page numbers.
+             */
             List<String> pageTexts = new ArrayList<>();
+
             StringBuilder fullText = new StringBuilder();
+
             int pageCount;
 
             try (PDDocument document = Loader.loadPDF(fileBytes)) {
 
                 pageCount = document.getNumberOfPages();
+
                 PDFTextStripper stripper = new PDFTextStripper();
 
-                for (int pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
+                for (int pageNumber = 1;
+                     pageNumber <= pageCount;
+                     pageNumber++) {
+
                     stripper.setStartPage(pageNumber);
                     stripper.setEndPage(pageNumber);
 
                     String pageText = stripper.getText(document).trim();
+
                     pageTexts.add(pageText);
 
                     if (!pageText.isBlank()) {
+
                         if (!fullText.isEmpty()) {
                             fullText.append("\n\n");
                         }
+
                         fullText.append(pageText);
                     }
                 }
@@ -143,6 +172,7 @@ public class DocumentService {
 
             // Reject empty or scanned PDFs
             if (extractedText.isBlank()) {
+
                 throw new ResponseStatusException(
                         HttpStatus.UNPROCESSABLE_ENTITY,
                         "No extractable text found. "
@@ -151,8 +181,10 @@ public class DocumentService {
                 );
             }
 
+            // Generate a unique document ID
             String documentId = UUID.randomUUID().toString();
 
+            // Split extracted PDF text into chunks
             List<TextSegment> chunks =
                     documentChunkingService.chunkDocument(
                             documentId,
@@ -161,13 +193,36 @@ public class DocumentService {
                             pageTexts
                     );
 
-            // Generate embeddings for all chunks (can take a while)
+            if (chunks == null || chunks.isEmpty()) {
+
+                throw new ResponseStatusException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "Unable to generate document chunks"
+                );
+            }
+
+            // Generate embeddings for all chunks
             List<float[]> embeddings =
                     embeddingService.generateEmbeddings(chunks);
 
-            // Save the document, its chunks and embeddings in PostgreSQL
+            if (embeddings == null || embeddings.size() != chunks.size()) {
+
+                throw new ResponseStatusException(
+                        HttpStatus.INTERNAL_SERVER_ERROR,
+                        "Unable to generate embeddings for all document chunks"
+                );
+            }
+
+            /*
+             * Save document, chunks and embeddings.
+             *
+             * IMPORTANT:
+             * userId is passed to VectorStoreService so the
+             * document is associated with its authenticated owner.
+             */
             vectorStore.saveDocument(
                     documentId,
+                    userId,
                     fileName,
                     pageCount,
                     extractedText.length(),
@@ -175,8 +230,13 @@ public class DocumentService {
                     embeddings
             );
 
-            log.info("Stored document {} ({}): {} chunks",
-                    documentId, fileName, chunks.size());
+            log.info(
+                    "Stored document {} for user {} ({}): {} chunks",
+                    documentId,
+                    userId,
+                    fileName,
+                    chunks.size()
+            );
 
             // Generate text preview
             String preview = extractedText.substring(
@@ -211,28 +271,60 @@ public class DocumentService {
         }
     }
 
+    /*
+     * Retrieve document chunks.
+     *
+     * Only the authenticated document owner can access them.
+     */
     public DocumentChunksResponse getDocumentChunks(
-            String documentId) {
+            String documentId,
+            String userId) {
 
+        validateUserId(userId);
+
+        if (documentId == null || documentId.isBlank()) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Document ID cannot be empty"
+            );
+        }
+
+        /*
+         * Find the document using BOTH documentId and userId.
+         *
+         * If another user owns this document, return 404.
+         */
         DocumentEntity document = documentRepository
-                .findById(documentId)
+                .findByIdAndOwner_Id(documentId, userId)
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND,
-                        "Document not found: " + documentId
+                        "Document not found"
                 ));
+
+        /*
+         * Retrieve chunks only from the authenticated user's
+         * document.
+         */
+        List<ChunkTextView> chunks =
+                chunkRepository
+                        .findByDocument_IdAndDocument_Owner_IdOrderByChunkIndexAsc(
+                                documentId,
+                                userId
+                        );
 
         List<DocumentChunkDto> chunkDtos = new ArrayList<>();
 
-        for (DocumentChunkRepository.ChunkTextView chunk :
-                chunkRepository.findByDocument_IdOrderByChunkIndexAsc(
-                        documentId)) {
+        for (ChunkTextView chunk : chunks) {
+
+            String content = chunk.getContent();
 
             chunkDtos.add(
                     new DocumentChunkDto(
                             chunk.getChunkIndex(),
                             chunk.getPageNumber(),
-                            chunk.getContent().length(),
-                            chunk.getContent()
+                            content.length(),
+                            content
                     )
             );
         }
@@ -245,6 +337,23 @@ public class DocumentService {
         );
     }
 
+    /*
+     * Validate authenticated user.
+     */
+    private void validateUserId(String userId) {
+
+        if (userId == null || userId.isBlank()) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED,
+                    "Authenticated user is required"
+            );
+        }
+    }
+
+    /*
+     * Remove directory paths supplied by the client.
+     */
     private String getSafeFileName(String originalFileName) {
 
         if (originalFileName == null ||
@@ -256,9 +365,9 @@ public class DocumentService {
             );
         }
 
-        // Remove any directory path supplied by the client
         String normalized = originalFileName.replace(
-                '\\', '/'
+                '\\',
+                '/'
         );
 
         return normalized.substring(
@@ -266,6 +375,9 @@ public class DocumentService {
         );
     }
 
+    /*
+     * Validate actual PDF signature.
+     */
     private boolean hasPdfSignature(byte[] bytes) {
 
         if (bytes.length < 5) {
@@ -273,7 +385,7 @@ public class DocumentService {
         }
 
         // PDF header normally starts within the first 1024 bytes
-        int limit = Math.min(bytes.length - 4, 1024);
+        int limit = Math.min(bytes.length - 5, 1024);
 
         for (int i = 0; i <= limit; i++) {
 
