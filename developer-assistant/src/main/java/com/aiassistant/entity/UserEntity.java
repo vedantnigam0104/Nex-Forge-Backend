@@ -35,6 +35,10 @@ public class UserEntity {
     @Column(nullable = false)
     private boolean enabled = true;
 
+    /** Profile picture from the user's Google account (refreshed on every Google login). */
+    @Column(name = "google_avatar_url", length = 1000)
+    private String googleAvatarUrl;
+
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -62,6 +66,22 @@ public class UserEntity {
 
     public void linkFirebase(String firebaseUid) {
         this.firebaseUid = firebaseUid;
+    }
+
+    public void rename(String name) {
+        this.name = name;
+    }
+
+    public void updatePasswordHash(String passwordHash) {
+        this.passwordHash = passwordHash;
+    }
+
+    public void updateGoogleAvatarUrl(String googleAvatarUrl) {
+        this.googleAvatarUrl = googleAvatarUrl;
+    }
+
+    public String getGoogleAvatarUrl() {
+        return googleAvatarUrl;
     }
 
     public String getId() {

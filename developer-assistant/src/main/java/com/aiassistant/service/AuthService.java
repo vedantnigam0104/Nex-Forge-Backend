@@ -1,7 +1,5 @@
-
 package com.aiassistant.service;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+
 import com.aiassistant.dto.*;
 import com.aiassistant.auth.JwtService;
 import com.aiassistant.entity.UserEntity;
@@ -27,22 +25,22 @@ public class AuthService {
     private final AuthenticationManager authenticationManager;
     private final JwtService jwtService;
     private final RefreshTokenService refreshTokenService;
-
-    private static final Logger log =
-            LoggerFactory.getLogger(AuthService.class);
+    private final UserProfileService userProfileService;
 
     public AuthService(
             UserRepository userRepository,
             PasswordEncoder passwordEncoder,
             AuthenticationManager authenticationManager,
             JwtService jwtService,
-            RefreshTokenService refreshTokenService) {
+            RefreshTokenService refreshTokenService,
+            UserProfileService userProfileService) {
 
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.authenticationManager = authenticationManager;
         this.jwtService = jwtService;
         this.refreshTokenService = refreshTokenService;
+        this.userProfileService = userProfileService;
     }
 
     /**
@@ -158,6 +156,9 @@ public class AuthService {
                 );
             }
 
+            // Keep the Google profile photo up to date.
+            user = syncGoogleAvatar(user, decodedToken.getPicture());
+
             return createAuthResponse(user);
 
         } catch (ResponseStatusException ex) {
@@ -165,8 +166,6 @@ public class AuthService {
             throw ex;
 
         } catch (Exception ex) {
-
-            log.error("Firebase Google authentication failed", ex);
 
             throw new ResponseStatusException(
                     HttpStatus.UNAUTHORIZED,
@@ -213,6 +212,28 @@ public class AuthService {
 
         return userRepository.save(user);
     }
+
+    /**
+     * Stores the Google profile photo so it can be used as the default avatar.
+     * Google serves 96px photos by default; ask for a sharper one.
+     */
+    private UserEntity syncGoogleAvatar(UserEntity user, String picture) {
+
+        if (picture == null || picture.isBlank() || picture.length() > 1000) {
+            return user;
+        }
+
+        String url = picture.replace("=s96-c", "=s256-c");
+
+        if (url.equals(user.getGoogleAvatarUrl())) {
+            return user;
+        }
+
+        user.updateGoogleAvatarUrl(url);
+
+        return userRepository.save(user);
+    }
+
     public void logout(String refreshToken) {
         refreshTokenService.revoke(refreshToken);
     }
@@ -228,12 +249,7 @@ public class AuthService {
                 result.refreshToken(),
                 "Bearer",
                 jwtService.getExpirationMs() / 1000,
-                new AuthResponse.UserInfo(
-                        result.user().getId(),
-                        result.user().getName(),
-                        result.user().getEmail(),
-                        result.user().getRole().name()
-                )
+                userProfileService.toInfo(result.user())
         );
     }
 
@@ -254,12 +270,7 @@ public class AuthService {
                 issuedRefreshToken.rawToken(),
                 "Bearer",
                 jwtService.getExpirationMs() / 1000,
-                new AuthResponse.UserInfo(
-                        user.getId(),
-                        user.getName(),
-                        user.getEmail(),
-                        user.getRole().name()
-                )
+                userProfileService.toInfo(user)
         );
     }
 
