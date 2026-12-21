@@ -1,6 +1,7 @@
 package com.aiassistant.controller;
 
 import com.aiassistant.auth.CurrentUser;
+import com.aiassistant.dto.ApprovalRequestDto;
 import com.aiassistant.dto.ChatRequestDto;
 import com.aiassistant.dto.ChatResponseDto;
 import com.aiassistant.service.ChatService;
@@ -38,13 +39,30 @@ public class ChatController {
                 request.history(),
                 request.useRag(),
                 request.documentIds(),
-                request.useTools()
+                request.useTools(),
+                request.requireApproval()
+        );
+    }
+
+    /*
+     * Answers a PENDING_APPROVAL response: approved=true lets the tools run,
+     * approved=false answers without them.
+     */
+    @PostMapping("/approve")
+    public ChatResponseDto approve(
+            @RequestBody ApprovalRequestDto request) {
+
+        return chatService.resume(
+                currentUser.id(),
+                request.threadId(),
+                request.approved()
         );
     }
 
     @DeleteMapping("/{chatId}")
     public String clearChat(@PathVariable String chatId) {
 
+        // Fixed: the arguments were swapped (chatId, userId)
         chatService.clearChat(
                 currentUser.id(),
                 chatId

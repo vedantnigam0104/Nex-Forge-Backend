@@ -28,6 +28,7 @@
 	</scm>
 	<properties>
 		<java.version>21</java.version>
+		<langgraph4j.version>1.5.0</langgraph4j.version>
 	</properties>
 	<dependencies>
 		<dependency>
@@ -37,6 +38,13 @@
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-webmvc</artifactId>
+		</dependency>
+
+		<!-- LangGraph4j: stateful, graph-based workflows -->
+		<dependency>
+			<groupId>org.bsc.langgraph4j</groupId>
+			<artifactId>langgraph4j-core</artifactId>
+			<version>${langgraph4j.version}</version>
 		</dependency>
 
 		<dependency>

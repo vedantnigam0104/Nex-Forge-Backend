@@ -31,7 +31,10 @@ public record ChatRequestDto(
         List<String> documentIds,
 
         // null means tools are enabled. false answers without any tool.
-        Boolean useTools
+        Boolean useTools,
+
+        // true: pause before tools run and wait for POST /api/chat/approve
+        Boolean requireApproval
 
 ) {
 }
