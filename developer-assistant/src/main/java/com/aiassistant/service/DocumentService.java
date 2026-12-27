@@ -324,7 +324,9 @@ public class DocumentService {
                             chunk.getChunkIndex(),
                             chunk.getPageNumber(),
                             content.length(),
-                            content
+                            content,
+                            chunk.getStartSeconds(),
+                            chunk.getEndSeconds()
                     )
             );
         }

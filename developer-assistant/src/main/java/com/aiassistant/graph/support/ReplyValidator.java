@@ -22,8 +22,9 @@ public final class ReplyValidator {
 
         REPETITION("The answer repeated the same lines. Write each point once."),
 
-        NO_ACCESS_CLAIM("The answer claimed the document cannot be accessed, "
-                + "but its excerpts were provided. Answer from the excerpts.");
+        NO_ACCESS_CLAIM("The answer claimed the document or recording cannot be "
+                + "accessed, but its excerpts (or transcript) were provided. "
+                + "Answer from the excerpts.");
 
         private final String feedback;
 
@@ -42,14 +43,16 @@ public final class ReplyValidator {
             "DOCUMENT MODE:",
             "--- Retrieved Document Chunk ---",
             "--- Document Excerpt ---",
-            "Here are excerpts from the user's uploaded PDF"
+            "Here are excerpts from the user's uploaded"
     );
 
     private static final Pattern NO_ACCESS = Pattern.compile(
             "\\b(?:cannot|can't|can not|unable to|am not able to|don't have|do not have)"
-                    + "\\s+(?:to\\s+)?(?:access|read|open|view|see)\\b[^.\\n]{0,40}"
-                    + "\\b(?:pdf|document|file|attachment)s?\\b"
-                    + "|\\bno access to (?:the |your )?(?:pdf|document|file)",
+                    + "\\s+(?:to\\s+)?(?:access|read|open|view|see|listen(?:\\s+to)?|hear)"
+                    + "\\b[^.\\n]{0,40}"
+                    + "\\b(?:pdf|document|file|attachment|recording|audio|transcript)s?\\b"
+                    + "|\\bno access to (?:the |your )?"
+                    + "(?:pdf|document|file|recording|audio|transcript)",
             Pattern.CASE_INSENSITIVE
     );
 

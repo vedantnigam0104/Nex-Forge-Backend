@@ -1,8 +1,9 @@
-
 package com.aiassistant.service;
 
 import com.aiassistant.dto.DocumentSearchResultDto;
 import com.aiassistant.entity.DocumentEntity;
+import com.aiassistant.enums.DocumentSourceType;
+import com.aiassistant.enums.DocumentStatus;
 import com.aiassistant.repository.DocumentChunkRepository;
 import com.aiassistant.repository.DocumentChunkRepository.ChunkTextView;
 import com.aiassistant.repository.DocumentRepository;
@@ -16,6 +17,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 
 @Service
 public class RagService {
@@ -83,6 +85,15 @@ public class RagService {
             if (result.pageNumber() != null) {
                 context.append("PDF Page: ")
                         .append(result.pageNumber())
+                        .append("\n");
+            }
+
+            // Audio: where in the recording this was said
+            if (result.startSeconds() != null) {
+                context.append("Recording Time: ")
+                        .append(formatTimeRange(
+                                result.startSeconds(),
+                                result.endSeconds()))
                         .append("\n");
             }
 
@@ -207,9 +218,22 @@ public class RagService {
                 .append(document.getFileName())
                 .append("\n");
 
-        context.append("TOTAL PAGES: ")
-                .append(document.getPageCount())
-                .append("\n");
+        if (document.getSourceType() == DocumentSourceType.AUDIO) {
+
+            context.append("TYPE: Audio recording (speech transcript)\n");
+
+            if (document.getDurationSeconds() != null) {
+                context.append("DURATION: ")
+                        .append(formatTime(document.getDurationSeconds()))
+                        .append("\n");
+            }
+
+        } else {
+
+            context.append("TOTAL PAGES: ")
+                    .append(document.getPageCount())
+                    .append("\n");
+        }
 
         if (stride > 1) {
             context.append(
@@ -245,10 +269,87 @@ public class RagService {
                         .append("\n");
             }
 
+            if (chunk.getStartSeconds() != null) {
+                context.append("Recording Time: ")
+                        .append(formatTimeRange(
+                                chunk.getStartSeconds(),
+                                chunk.getEndSeconds()))
+                        .append("\n");
+            }
+
             context.append(content).append("\n");
 
             used += content.length();
         }
+    }
+
+    /**
+     * When a search finds nothing, this explains one common reason: a
+     * recording in the chat is still being transcribed (or failed), so there
+     * is nothing to search yet. Returns null when that is not the case.
+     */
+    @Transactional(readOnly = true)
+    public String unavailableDocumentsNotice(
+            List<String> documentIds,
+            String userId) {
+
+        validateUserId(userId);
+
+        List<DocumentEntity> documents;
+
+        if (documentIds == null || documentIds.isEmpty()) {
+
+            documents = documentRepository
+                    .findTopByOwner_IdOrderByUploadedAtDesc(userId)
+                    .map(List::of)
+                    .orElse(List.of());
+
+        } else {
+
+            documents = documentRepository
+                    .findAllByIdInAndOwner_Id(documentIds, userId);
+        }
+
+        boolean processing = documents.stream()
+                .anyMatch(d -> d.getStatus() == DocumentStatus.PROCESSING);
+
+        if (processing) {
+            return "A recording in this chat is still being transcribed, "
+                    + "so it can't be searched yet. Try again in a minute "
+                    + "or two.";
+        }
+
+        boolean failed = documents.stream()
+                .anyMatch(d -> d.getStatus() == DocumentStatus.FAILED);
+
+        if (failed) {
+            return "A recording in this chat could not be transcribed, so "
+                    + "there is nothing to search in it. Please upload it "
+                    + "again.";
+        }
+
+        return null;
+    }
+
+    // 75 -> "01:15", 3725 -> "1:02:05"
+    private static String formatTime(double seconds) {
+
+        long total = Math.max(0L, Math.round(seconds));
+
+        long hours = total / 3600;
+        long minutes = (total % 3600) / 60;
+        long secs = total % 60;
+
+        return hours > 0
+                ? String.format(Locale.ROOT, "%d:%02d:%02d", hours, minutes, secs)
+                : String.format(Locale.ROOT, "%02d:%02d", minutes, secs);
+    }
+
+    private static String formatTimeRange(double start, Double end) {
+
+        String from = formatTime(start);
+
+        return end == null ? from : from + " - " + formatTime(end);
     }
 
     private void validateUserId(String userId) {

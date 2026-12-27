@@ -3,6 +3,7 @@ package com.aiassistant.repository;
 import com.aiassistant.entity.DocumentChunkEntity;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -24,6 +25,11 @@ public interface DocumentChunkRepository
         Integer getChunkIndex();
 
         Integer getPageNumber();
+
+        // Audio only (null for PDFs)
+        Double getStartSeconds();
+
+        Double getEndSeconds();
 
         String getContent();
     }
@@ -65,6 +71,8 @@ public interface DocumentChunkRepository
     @Query("""
     select c.chunkIndex as chunkIndex,
            c.pageNumber as pageNumber,
+           c.startSeconds as startSeconds,
+           c.endSeconds as endSeconds,
            c.content as content
     from DocumentChunkEntity c
     where c.document.id = :documentId
@@ -99,4 +107,12 @@ public interface DocumentChunkRepository
             @Param("ids") Collection<Long> ids);
 
     List<ChunkTextView> findByDocument_IdOrderByChunkIndexAsc(String documentId);
+
+    long countByDocument_Id(String documentId);
+
+    // Deleting a document: remove its chunks explicitly instead of relying on the
+    // database foreign key being ON DELETE CASCADE (an old table may lack it).
+    @Modifying
+    @Query("delete from DocumentChunkEntity c where c.document.id = :documentId")
+    void deleteAllByDocumentId(@Param("documentId") String documentId);
 }

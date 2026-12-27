@@ -23,7 +23,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Nodes for questions about the user's PDFs.
+ * Nodes for questions about the user's PDFs and audio recordings.
  */
 public final class RagNodes {
 
@@ -35,7 +35,12 @@ public final class RagNodes {
             "\\b(summar\\w*|overview|tl;?dr|key points|main points|"
                     + "(what is|what's|about|describe|explain|tell me about)"
                     + "\\s+(this|the|my|that)\\s+"
-                    + "(pdf|document|file|paper|report))\\b",
+                    + "(pdf|document|file|paper|report|recording|audio|"
+                    + "transcript|meeting|lecture|podcast|interview|"
+                    + "voice note|voice memo)|"
+                    + "what (was|were) (discussed|covered|said)|"
+                    + "what did (they|he|she|we|the speakers?) "
+                    + "(talk|say|discuss|cover))\\b",
             Pattern.CASE_INSENSITIVE
     );
 
@@ -84,9 +89,15 @@ public final class RagNodes {
         }
     }
 
-    /** Nothing relevant in the PDFs: answer without calling a model. */
+    /** Nothing relevant in the documents: answer without calling a model. */
     @Component
     public static class EmptyRagNode extends BaseNode {
+
+        private final RagService ragService;
+
+        public EmptyRagNode(RagService ragService) {
+            this.ragService = ragService;
+        }
 
         @Override
         public String id() {
@@ -96,10 +107,15 @@ public final class RagNodes {
         @Override
         protected void run(AssistantState state, Map<String, Object> out) {
 
-            out.put(AssistantState.REPLY,
-                    "I couldn't find information about this in the "
-                            + "uploaded PDF. Try rephrasing the question, "
-                            + "or ask for a summary of the document.");
+            // A recording that is still being transcribed has no text yet.
+            String notice = ragService.unavailableDocumentsNotice(
+                    state.documentIds(), state.userId());
+
+            out.put(AssistantState.REPLY, notice != null
+                    ? notice
+                    : "I couldn't find information about this in the "
+                    + "uploaded PDF or recording. Try rephrasing the "
+                    + "question, or ask for a summary.");
             out.put(AssistantState.AGENT, "NONE");
             out.put(AssistantState.SAVE_REPLY, false);
             out.put(AssistantState.STATUS, AssistantState.STATUS_COMPLETED);
@@ -123,7 +139,8 @@ public final class RagNodes {
                 - The question may ask several things. Answer each part
                   separately under a short heading.
                 - Cite the source after each claim as (file name, page N)
-                  when the excerpt gives them.
+                  for a PDF or (file name, mm:ss) for a recording, when the
+                  excerpt gives them.
                 - If one part is not covered by the excerpts, say so for
                   that part instead of guessing.
                 """;

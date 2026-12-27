@@ -1,5 +1,8 @@
 package com.aiassistant.entity;
 
+import com.aiassistant.enums.DocumentSourceType;
+import com.aiassistant.enums.DocumentStatus;
+
 import jakarta.persistence.*;
 import java.time.Instant;
 
@@ -33,6 +36,25 @@ public class DocumentEntity {
     @Column(name = "uploaded_at", nullable = false, updatable = false)
     private Instant uploadedAt;
 
+    /*
+     * The columns below were added for audio. They are nullable on purpose:
+     * documents saved before audio support have no value, which means a
+     * PDF that is READY (see the getters).
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "source_type", length = 20)
+    private DocumentSourceType sourceType;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "status", length = 20)
+    private DocumentStatus status;
+
+    @Column(name = "duration_seconds")
+    private Double durationSeconds;
+
+    @Column(name = "error_message", length = 500)
+    private String errorMessage;
+
     protected DocumentEntity() {}
 
     public DocumentEntity(
@@ -48,6 +70,32 @@ public class DocumentEntity {
         this.pageCount = pageCount;
         this.characterCount = characterCount;
         this.uploadedAt = Instant.now();
+    }
+
+    /** A recording that has been uploaded but not transcribed yet. */
+    public static DocumentEntity pendingAudio(
+            String id,
+            UserEntity owner,
+            String fileName) {
+
+        DocumentEntity document = new DocumentEntity(id, owner, fileName, 0, 0);
+
+        document.sourceType = DocumentSourceType.AUDIO;
+        document.status = DocumentStatus.PROCESSING;
+
+        return document;
+    }
+
+    public void markReady(double durationSeconds, int characterCount) {
+        this.durationSeconds = durationSeconds;
+        this.characterCount = characterCount;
+        this.status = DocumentStatus.READY;
+        this.errorMessage = null;
+    }
+
+    public void markFailed(String errorMessage) {
+        this.status = DocumentStatus.FAILED;
+        this.errorMessage = errorMessage;
     }
 
     public String getId() {
@@ -72,5 +120,21 @@ public class DocumentEntity {
 
     public Instant getUploadedAt() {
         return uploadedAt;
+    }
+
+    public DocumentSourceType getSourceType() {
+        return sourceType == null ? DocumentSourceType.PDF : sourceType;
+    }
+
+    public DocumentStatus getStatus() {
+        return status == null ? DocumentStatus.READY : status;
+    }
+
+    public Double getDurationSeconds() {
+        return durationSeconds;
+    }
+
+    public String getErrorMessage() {
+        return errorMessage;
     }
 }

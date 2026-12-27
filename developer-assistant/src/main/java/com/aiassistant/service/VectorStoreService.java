@@ -314,7 +314,9 @@ public class VectorStoreService {
                     chunk.getChunkIndex(),
                     chunk.getContent(),
                     best.score(),
-                    chunk.getPageNumber()
+                    chunk.getPageNumber(),
+                    chunk.getStartSeconds(),
+                    chunk.getEndSeconds()
             ));
         }
 

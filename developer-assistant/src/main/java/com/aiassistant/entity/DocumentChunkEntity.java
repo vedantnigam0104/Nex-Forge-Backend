@@ -51,6 +51,13 @@ public class DocumentChunkEntity {
     @Column(name = "page_number")
     private Integer pageNumber;
 
+    /* Audio only: where this chunk sits in the recording, in seconds. */
+    @Column(name = "start_seconds")
+    private Double startSeconds;
+
+    @Column(name = "end_seconds")
+    private Double endSeconds;
+
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "document_id", nullable = false)
     @OnDelete(action = OnDeleteAction.CASCADE)
@@ -85,6 +92,22 @@ public class DocumentChunkEntity {
         this.embedding = embedding.clone();
     }
 
+    /** A chunk of an audio transcript. */
+    public DocumentChunkEntity(
+            DocumentEntity document,
+            int chunkIndex,
+            Integer pageNumber,
+            String content,
+            float[] embedding,
+            Double startSeconds,
+            Double endSeconds) {
+
+        this(document, chunkIndex, pageNumber, content, embedding);
+
+        this.startSeconds = startSeconds;
+        this.endSeconds = endSeconds;
+    }
+
     public Long getId() {
         return id;
     }
@@ -99,6 +122,14 @@ public class DocumentChunkEntity {
 
     public Integer getPageNumber() {
         return pageNumber;
+    }
+
+    public Double getStartSeconds() {
+        return startSeconds;
+    }
+
+    public Double getEndSeconds() {
+        return endSeconds;
     }
 
     public String getContent() {
