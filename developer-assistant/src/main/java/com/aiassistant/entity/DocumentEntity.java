@@ -55,6 +55,16 @@ public class DocumentEntity {
     @Column(name = "error_message", length = 500)
     private String errorMessage;
 
+    /* The original upload, kept on disk for playback (audio and video only). */
+    @Column(name = "stored_file_name", length = 100)
+    private String storedFileName;
+
+    @Column(name = "media_size_bytes")
+    private Long mediaSizeBytes;
+
+    @Column(name = "has_video")
+    private Boolean hasVideo;
+
     protected DocumentEntity() {}
 
     public DocumentEntity(
@@ -82,6 +92,24 @@ public class DocumentEntity {
 
         document.sourceType = DocumentSourceType.AUDIO;
         document.status = DocumentStatus.PROCESSING;
+
+        return document;
+    }
+
+    /** A recording or video whose original file is kept for playback. */
+    public static DocumentEntity pendingMedia(
+            String id,
+            UserEntity owner,
+            String fileName,
+            String storedFileName,
+            long mediaSizeBytes,
+            boolean hasVideo) {
+
+        DocumentEntity document = pendingAudio(id, owner, fileName);
+
+        document.storedFileName = storedFileName;
+        document.mediaSizeBytes = mediaSizeBytes;
+        document.hasVideo = hasVideo;
 
         return document;
     }
@@ -136,5 +164,17 @@ public class DocumentEntity {
 
     public String getErrorMessage() {
         return errorMessage;
+    }
+
+    public String getStoredFileName() {
+        return storedFileName;
+    }
+
+    public Long getMediaSizeBytes() {
+        return mediaSizeBytes;
+    }
+
+    public boolean hasVideo() {
+        return Boolean.TRUE.equals(hasVideo);
     }
 }

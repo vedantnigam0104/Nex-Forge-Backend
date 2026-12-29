@@ -2,9 +2,13 @@ package com.aiassistant.service;
 
 import com.aiassistant.dto.AudioUploadResponse;
 import com.aiassistant.dto.DocumentStatusResponse;
+import com.aiassistant.dto.TranscriptResponse;
+import com.aiassistant.dto.TranscriptSegmentDto;
 import com.aiassistant.dto.TranscriptionResponse;
+import com.aiassistant.entity.AudioTranscriptEntity;
 import com.aiassistant.entity.DocumentEntity;
 import com.aiassistant.enums.DocumentStatus;
+import com.aiassistant.repository.AudioTranscriptRepository;
 import com.aiassistant.repository.DocumentChunkRepository;
 import com.aiassistant.repository.DocumentRepository;
 
@@ -65,6 +69,9 @@ public class AudioIngestionService {
     private final DocumentRepository documentRepository;
     private final DocumentChunkRepository chunkRepository;
     private final int maxPendingPerUser;
+    private final MediaStorageService mediaStorage;
+    private final AudioTranscriptRepository transcriptRepository;
+    private final long maxStoredBytesPerUser;
 
     /*
      * One recording is processed at a time: Whisper already uses every CPU
@@ -85,7 +92,10 @@ public class AudioIngestionService {
             DocumentRepository documentRepository,
             DocumentChunkRepository chunkRepository,
             @Value("${app.audio.queue-capacity:10}") int queueCapacity,
-            @Value("${app.audio.max-pending-per-user:3}") int maxPendingPerUser) {
+            @Value("${app.audio.max-pending-per-user:3}") int maxPendingPerUser,
+            MediaStorageService mediaStorage,
+            AudioTranscriptRepository transcriptRepository,
+            @Value("${app.audio.max-stored-mb-per-user:2048}") long maxStoredMbPerUser) {
 
         this.transcriptionService = transcriptionService;
         this.whisperClient = whisperClient;
@@ -95,6 +105,9 @@ public class AudioIngestionService {
         this.documentRepository = documentRepository;
         this.chunkRepository = chunkRepository;
         this.maxPendingPerUser = Math.max(1, maxPendingPerUser);
+        this.mediaStorage = mediaStorage;
+        this.transcriptRepository = transcriptRepository;
+        this.maxStoredBytesPerUser = Math.max(1, maxStoredMbPerUser) * 1024L * 1024L;
 
         this.executor = new ThreadPoolExecutor(
                 1,
@@ -115,12 +128,15 @@ public class AudioIngestionService {
 
         deleteStaleTempFiles();
 
-        int count = writer.failInterrupted();
+        AudioDocumentWriter.InterruptedJobs interrupted = writer.failInterrupted();
 
-        if (count > 0) {
+        // Their files will never be used: free the disk space.
+        interrupted.storedFiles().forEach(mediaStorage::delete);
+
+        if (interrupted.count() > 0) {
             log.warn(
                     "Marked {} unfinished audio upload(s) as failed after restart",
-                    count
+                    interrupted.count()
             );
         }
     }
@@ -210,14 +226,37 @@ public class AudioIngestionService {
             );
         }
 
-        Path audioFile = transcriptionService.saveToTempFile(file, extension);
+        // Each user may keep a limited amount of media on this computer.
+        long usedBytes = documentRepository.sumMediaBytesByOwner(userId);
+
+        if (usedBytes + file.getSize() > maxStoredBytesPerUser) {
+            throw new ResponseStatusException(
+                    HttpStatus.PAYLOAD_TOO_LARGE,
+                    "Your stored recordings already use "
+                            + (usedBytes / (1024 * 1024)) + " MB of the "
+                            + (maxStoredBytesPerUser / (1024 * 1024))
+                            + " MB allowed. Delete some recordings and try again."
+            );
+        }
 
         String documentId = UUID.randomUUID().toString();
 
+        // The original is kept (on disk, not in the database) so it can be played back.
+        String storedFileName = mediaStorage.storedName(documentId, extension);
+
+        Path audioFile = mediaStorage.store(file, documentId, extension);
+
         try {
-            writer.createPending(documentId, userId, fileName);
+            writer.createPending(
+                    documentId,
+                    userId,
+                    fileName,
+                    storedFileName,
+                    file.getSize(),
+                    AudioTranscriptionService.isVideoExtension(extension)
+            );
         } catch (RuntimeException ex) {
-            deleteQuietly(audioFile);
+            mediaStorage.delete(storedFileName);
             throw ex;
         }
 
@@ -225,12 +264,12 @@ public class AudioIngestionService {
 
         try {
 
-            executor.execute(() -> process(documentId, audioFile, fileName));
+            executor.execute(() -> process(documentId, audioFile, fileName, storedFileName));
 
         } catch (RejectedExecutionException ex) {
 
             stages.remove(documentId);
-            deleteQuietly(audioFile);
+            mediaStorage.delete(storedFileName);
             writer.discard(documentId);
 
             throw new ResponseStatusException(
@@ -279,8 +318,82 @@ public class AudioIngestionService {
                 document.getDurationSeconds(),
                 document.getCharacterCount(),
                 chunkCount,
-                document.getErrorMessage()
+                document.getErrorMessage(),
+                document.hasVideo(),
+                mediaStorage.exists(document.getStoredFileName())
         );
+    }
+
+    // =========================================================
+    // PLAYBACK AND TRANSCRIPT
+    // =========================================================
+
+    /** A stored original, ready to be sent to the browser. */
+    public record MediaFile(Path path, String contentType, String fileName) {
+    }
+
+    public MediaFile openMedia(String documentId, String userId) {
+
+        DocumentEntity document = findOwned(documentId, userId);
+
+        String storedFileName = document.getStoredFileName();
+
+        if (!mediaStorage.exists(storedFileName)) {
+            throw new ResponseStatusException(
+                    HttpStatus.NOT_FOUND,
+                    "The original file was not kept for this recording"
+            );
+        }
+
+        return new MediaFile(
+                mediaStorage.resolve(storedFileName),
+                MediaStorageService.contentTypeFor(storedFileName),
+                document.getFileName()
+        );
+    }
+
+    /** The timed transcript, one entry per sentence. */
+    public TranscriptResponse getTranscript(String documentId, String userId) {
+
+        DocumentEntity document = findOwned(documentId, userId);
+
+        AudioTranscriptEntity stored = transcriptRepository
+                .findById(documentId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "No timed transcript is stored for this recording"
+                ));
+
+        List<TranscriptSegmentDto> segments =
+                TranscriptCodec.decode(stored.getContent());
+
+        double lastEnd = segments.isEmpty()
+                ? 0.0
+                : segments.get(segments.size() - 1).endSeconds();
+
+        double duration = document.getDurationSeconds() != null
+                ? document.getDurationSeconds()
+                : lastEnd;
+
+        return new TranscriptResponse(
+                document.getId(),
+                document.getFileName(),
+                duration,
+                document.hasVideo(),
+                mediaStorage.exists(document.getStoredFileName()),
+                TranscriptCodec.speakerCount(segments),
+                segments
+        );
+    }
+
+    private DocumentEntity findOwned(String documentId, String userId) {
+
+        return documentRepository
+                .findByIdAndOwner_Id(documentId, userId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Document not found"
+                ));
     }
 
     // =========================================================
@@ -293,12 +406,14 @@ public class AudioIngestionService {
      */
     public void delete(String documentId, String userId) {
 
-        if (!writer.delete(documentId, userId)) {
-            throw new ResponseStatusException(
-                    HttpStatus.NOT_FOUND,
-                    "Document not found"
-            );
-        }
+        AudioDocumentWriter.Deleted deleted = writer
+                .delete(documentId, userId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Document not found"
+                ));
+
+        mediaStorage.delete(deleted.storedFileName());
 
         stages.remove(documentId);
     }
@@ -307,9 +422,16 @@ public class AudioIngestionService {
     // BACKGROUND JOB
     // =========================================================
 
-    private void process(String documentId, Path audioFile, String fileName) {
+    private void process(
+            String documentId,
+            Path audioFile,
+            String fileName,
+            String storedFileName) {
 
         long startedAt = System.currentTimeMillis();
+
+        // The original is only kept when the recording ends up indexed.
+        boolean keepFile = false;
 
         try {
 
@@ -340,12 +462,13 @@ public class AudioIngestionService {
 
             List<float[]> embeddings = embed(chunks);
 
-            writer.complete(
+            keepFile = writer.complete(
                     documentId,
                     transcript.durationSeconds(),
                     transcript.characterCount(),
                     chunks,
-                    embeddings
+                    embeddings,
+                    transcript.segments()
             );
 
             log.info(
@@ -375,7 +498,10 @@ public class AudioIngestionService {
 
             stages.remove(documentId);
 
-            deleteQuietly(audioFile);
+            // Failed, empty or deleted meanwhile: the file is no use to anyone.
+            if (!keepFile) {
+                mediaStorage.delete(storedFileName);
+            }
         }
     }
 

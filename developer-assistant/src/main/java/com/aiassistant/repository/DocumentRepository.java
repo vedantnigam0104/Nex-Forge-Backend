@@ -3,6 +3,8 @@ package com.aiassistant.repository;
 import com.aiassistant.entity.DocumentEntity;
 import com.aiassistant.enums.DocumentStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.util.Collection;
 import java.util.List;
@@ -34,4 +36,8 @@ public interface DocumentRepository
 
     // Limits how many recordings one user can have waiting at the same time
     long countByOwner_IdAndStatus(String userId, DocumentStatus status);
+
+    // Disk space a user's stored recordings and videos take up, in bytes
+    @Query("select coalesce(sum(d.mediaSizeBytes), 0) from DocumentEntity d where d.owner.id = :userId")
+    long sumMediaBytesByOwner(@Param("userId") String userId);
 }

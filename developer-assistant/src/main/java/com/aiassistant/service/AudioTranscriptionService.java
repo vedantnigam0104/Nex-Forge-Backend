@@ -65,6 +65,10 @@ public class AudioTranscriptionService {
         this.maxFileMb = maxFileMb;
     }
 
+    public static boolean isVideoExtension(String extension) {
+        return false;
+    }
+
     // =========================================================
     // STATUS
     // =========================================================

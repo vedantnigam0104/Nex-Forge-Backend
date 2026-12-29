@@ -27,7 +27,13 @@ public record DocumentStatusResponse(
         long chunkCount,
 
         /* Why it failed, when status is FAILED. */
-        String errorMessage
+        String errorMessage,
+
+        /* The original was a video file. */
+        boolean hasVideo,
+
+        /* The original file is stored and can be played back. */
+        boolean hasMedia
 
 ) {
 }

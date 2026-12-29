@@ -4,12 +4,18 @@ import com.aiassistant.auth.CurrentUser;
 import com.aiassistant.dto.AudioStatusResponse;
 import com.aiassistant.dto.AudioUploadResponse;
 import com.aiassistant.dto.DocumentStatusResponse;
+import com.aiassistant.dto.TranscriptResponse;
 import com.aiassistant.dto.TranscriptionResponse;
 import com.aiassistant.service.AudioIngestionService;
 import com.aiassistant.service.AudioTranscriptionService;
 
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -19,6 +25,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
+
+import java.nio.charset.StandardCharsets;
 
 /**
  * Audio endpoints. Everything under /api needs a signed-in user
@@ -95,5 +103,34 @@ public class AudioController {
     public void delete(@PathVariable String documentId) {
 
         ingestionService.delete(documentId, currentUser.id());
+    }
+
+    /**
+     * The original audio or video file, for the player. Spring answers
+     * "Range" requests for a file body, so seeking works without a full download.
+     */
+    @GetMapping("/{documentId}/media")
+    public ResponseEntity<Resource> media(@PathVariable String documentId) {
+
+        AudioIngestionService.MediaFile media =
+                ingestionService.openMedia(documentId, currentUser.id());
+
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(media.contentType()))
+                .header(
+                        HttpHeaders.CONTENT_DISPOSITION,
+                        ContentDisposition.inline()
+                                .filename(media.fileName(), StandardCharsets.UTF_8)
+                                .build()
+                                .toString()
+                )
+                .body(new FileSystemResource(media.path()));
+    }
+
+    /** The timed transcript (one entry per sentence), for the transcript viewer. */
+    @GetMapping("/{documentId}/transcript")
+    public TranscriptResponse transcript(@PathVariable String documentId) {
+
+        return ingestionService.getTranscript(documentId, currentUser.id());
     }
 }
